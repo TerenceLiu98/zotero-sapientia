@@ -1,8 +1,8 @@
 {
   "name": "sapientia",
   "type": "module",
-  "version": "0.1.1",
-  "releaseTag": "v0.1.1",
+  "version": "0.1.2",
+  "releaseTag": "v0.1.2",
   "description": "Chat with your own ACP agent beside your Zotero library.",
   "config": {
     "addonName": "Sapientia",
