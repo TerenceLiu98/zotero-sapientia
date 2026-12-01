@@ -528,6 +528,10 @@ describe("the settings pane", function () {
       loadProfiles().find(({ id }) => id === detected.id)?.name,
       "Configured Agent",
     );
+    assert.notProperty(
+      loadProfiles().find(({ id }) => id === detected.id)!.env,
+      "PATH",
+    );
     assert.equal(
       rows().filter(({ dataset }) => dataset.profile === detected.id).length,
       1,

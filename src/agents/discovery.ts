@@ -1,5 +1,5 @@
 import { subprocess } from "../acp/subprocess";
-import { baseEnvironment, defaultWorkspace } from "./launch";
+import { baseEnvironment, defaultWorkspace, withLocalPaths } from "./launch";
 import { npxArgs } from "./npx";
 import type { AgentProfile } from "./profile";
 
@@ -33,8 +33,6 @@ export function discoverAgentProfiles(): Promise<AgentProfile[]> {
 async function findProfiles(): Promise<AgentProfile[]> {
   const env = await baseEnvironment();
   const searchEnv = await withLocalPaths(env);
-  const pathEnv: Record<string, string> =
-    searchEnv.PATH === env.PATH ? {} : { PATH: searchEnv.PATH };
   const find = (command: string) => findExecutable(command, searchEnv);
   const npm = find("npx");
   const adapterCache = PathUtils.join(defaultWorkspace(), ".npm-cache");
@@ -48,7 +46,7 @@ async function findProfiles(): Promise<AgentProfile[]> {
         name,
         command: installedAdapter ?? (await npm) ?? "npx",
         args: installedAdapter ? [] : npxArgs(adapterCache, pkg, adapter),
-        env: { ...pathEnv, [executableVar]: executable },
+        env: { [executableVar]: executable },
         cwd: "",
       };
     }),
@@ -69,9 +67,7 @@ async function findProfiles(): Promise<AgentProfile[]> {
       },
     ].map(async ({ id, name, cli, args }) => {
       const command = await find(cli);
-      return command
-        ? { id, name, command, args, env: pathEnv, cwd: "" }
-        : null;
+      return command ? { id, name, command, args, env: {}, cwd: "" } : null;
     }),
   );
   return [...profiles, ...nativeProfiles].filter((profile) => profile !== null);
@@ -86,47 +82,4 @@ async function findExecutable(
   } catch {
     return null;
   }
-}
-
-async function withLocalPaths(
-  env: Record<string, string>,
-): Promise<Record<string, string>> {
-  if (Zotero.isWin || !env.HOME) return env;
-
-  const home = env.HOME;
-  const paths = [
-    env.PATH,
-    PathUtils.join(home, ".local", "bin"),
-    PathUtils.join(home, ".opencode", "bin"),
-    "/opt/homebrew/bin",
-    "/usr/local/bin",
-  ];
-  // GUI launches can miss Node installed by a version manager or unpacked locally.
-  if (
-    !(await findExecutable("npx", {
-      ...env,
-      PATH: paths.filter(Boolean).join(":"),
-    }))
-  ) {
-    const versionDirs = await Promise.all(
-      [
-        PathUtils.join(home, ".nvm", "versions", "node"),
-        PathUtils.join(home, ".local", "lib", "nodejs"),
-      ].map(async (root) => {
-        const children = await IOUtils.getChildren(root).catch(() => []);
-        return children
-          .filter((path) =>
-            /^(?:node-)?v\d+\.\d+\.\d+$/.test(PathUtils.filename(path)),
-          )
-          .sort((a, b) => b.localeCompare(a, "en", { numeric: true }))
-          .map((path) => PathUtils.join(path, "bin"));
-      }),
-    );
-    paths.push(
-      PathUtils.join(home, ".volta", "bin"),
-      PathUtils.join(home, ".local", "share", "mise", "shims"),
-      ...versionDirs.flat(),
-    );
-  }
-  return { ...env, PATH: [...new Set(paths.filter(Boolean))].join(":") };
 }
