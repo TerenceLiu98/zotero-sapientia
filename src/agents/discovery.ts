@@ -1,5 +1,6 @@
 import { subprocess } from "../acp/subprocess";
 import { baseEnvironment, defaultWorkspace } from "./launch";
+import { npxArgs } from "./npx";
 import type { AgentProfile } from "./profile";
 
 const BRIDGED = [
@@ -46,15 +47,7 @@ async function findProfiles(): Promise<AgentProfile[]> {
         id,
         name,
         command: installedAdapter ?? (await npm) ?? "npx",
-        args: installedAdapter
-          ? []
-          : [
-              `--cache=${adapterCache}`,
-              "--yes",
-              `--package=${pkg}`,
-              "--",
-              adapter,
-            ],
+        args: installedAdapter ? [] : npxArgs(adapterCache, pkg, adapter),
         env: { ...pathEnv, [executableVar]: executable },
         cwd: "",
       };

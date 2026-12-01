@@ -1,6 +1,7 @@
 import { subprocess } from "../acp/subprocess";
 import { logWarn } from "../utils/log";
 import { UserError } from "../utils/errors";
+import { removeUnfinishedInstalls } from "./npx";
 import type { AgentProfile } from "./profile";
 
 /** Everything needed to start an agent process. */
@@ -149,7 +150,8 @@ export function defaultWorkspace(): string {
 
 /**
  * Turns a saved profile into everything needed to start the agent, resolving
- * the executable on the agent's PATH and checking the working directory.
+ * the executable on the agent's PATH, checking the working directory, and
+ * clearing an adapter install that npx left unfinished.
  */
 export async function resolveLaunchSpec(
   profile: AgentProfile,
@@ -184,5 +186,6 @@ export async function resolveLaunchSpec(
     );
   }
 
+  await removeUnfinishedInstalls(profile.args);
   return { command, args: profile.args, env, cwd };
 }
