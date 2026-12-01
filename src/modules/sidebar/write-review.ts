@@ -1,7 +1,7 @@
 import {
   Check,
   BookOpen,
-  ChevronDown,
+  ChevronUp,
   CircleAlert,
   FilePenLine,
   FilePlus2,
@@ -83,7 +83,8 @@ export function createWriteReview(doc: Document, writes: WriteApprovals) {
   const details = iconButton(
     doc,
     getString("write-details"),
-    ChevronDown,
+    // The card rests on the composer, so its details open upward.
+    ChevronUp,
     () => {
       detailsOpen = !detailsOpen;
       details.setAttribute("aria-expanded", String(detailsOpen));

@@ -1,4 +1,5 @@
 import { assert } from "chai";
+import { ChevronUp } from "lucide";
 import { CHAT_PANE_ID, CHAT_TOGGLE_ID } from "../src/modules/sidebar/section";
 import {
   setTagDeletionAllowed,
@@ -18,6 +19,16 @@ const batch = (...changes: Call[]): Call => [
   "propose_zotero_write",
   { operations: changes.map(([, change]) => change) },
 ];
+
+/** Whether the chevron in `button` points up as drawn, after any rotation. */
+function chevronPointsUp(button: HTMLElement): boolean {
+  const svg = button.querySelector("svg")!;
+  const drawnUp =
+    svg.firstElementChild?.getAttribute("d") === ChevronUp[0][1].d;
+  const transform = mainWindow().getComputedStyle(svg)!.transform;
+  const flipped = transform !== "none" && new DOMMatrix(transform).d < 0;
+  return drawnUp !== flipped;
+}
 
 async function paper(title: string) {
   const item = new Zotero.Item("journalArticle");
@@ -226,8 +237,13 @@ describe("write approval in the Zotero sidebar", function () {
         'button[aria-label="Change details"]',
       )!;
       assert.equal(resolvedDetails.getAttribute("aria-expanded"), "false");
+      // The card rests on the composer, so its details open upward.
+      assert.isTrue(chevronPointsUp(resolvedDetails), "closed, it points up");
+      const closed = review().getBoundingClientRect();
       resolvedDetails.click();
       assert.equal(resolvedDetails.getAttribute("aria-expanded"), "true");
+      assert.isBelow(review().getBoundingClientRect().top, closed.top);
+      assert.isFalse(chevronPointsUp(resolvedDetails), "open, it points down");
       assert.deepEqual(a.getNotes(), [note.id]);
 
       const edited = "<p>Revised in the fixture</p>";
