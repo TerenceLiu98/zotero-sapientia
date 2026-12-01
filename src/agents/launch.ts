@@ -156,7 +156,11 @@ export function defaultWorkspace(): string {
 export async function resolveLaunchSpec(
   profile: AgentProfile,
 ): Promise<LaunchSpec> {
-  const env = { ...(await baseEnvironment()), ...profile.env };
+  const base =
+    profile.id.startsWith("detected-") && !Object.hasOwn(profile.env, "PATH")
+      ? await withLocalPaths(await loadBaseEnvironment())
+      : await baseEnvironment();
+  const env = { ...base, ...profile.env };
   let command: string;
   try {
     command = await subprocess().pathSearch(profile.command, env);
@@ -188,4 +192,49 @@ export async function resolveLaunchSpec(
 
   await removeUnfinishedInstalls(profile.args);
   return { command, args: profile.args, env, cwd };
+}
+
+export async function withLocalPaths(
+  env: Record<string, string>,
+): Promise<Record<string, string>> {
+  if (Zotero.isWin || !env.HOME) return env;
+
+  const home = env.HOME;
+  const paths = [
+    env.PATH,
+    PathUtils.join(home, ".local", "bin"),
+    PathUtils.join(home, ".opencode", "bin"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+  ];
+  // GUI launches can miss Node installed by a version manager or unpacked locally.
+  if (
+    !(await subprocess()
+      .pathSearch("npx", {
+        ...env,
+        PATH: paths.filter(Boolean).join(":"),
+      })
+      .catch(() => null))
+  ) {
+    const versionDirs = await Promise.all(
+      [
+        PathUtils.join(home, ".nvm", "versions", "node"),
+        PathUtils.join(home, ".local", "lib", "nodejs"),
+      ].map(async (root) => {
+        const children = await IOUtils.getChildren(root).catch(() => []);
+        return children
+          .filter((path) =>
+            /^(?:node-)?v\d+\.\d+\.\d+$/.test(PathUtils.filename(path)),
+          )
+          .sort((a, b) => b.localeCompare(a, "en", { numeric: true }))
+          .map((path) => PathUtils.join(path, "bin"));
+      }),
+    );
+    paths.push(
+      PathUtils.join(home, ".volta", "bin"),
+      PathUtils.join(home, ".local", "share", "mise", "shims"),
+      ...versionDirs.flat(),
+    );
+  }
+  return { ...env, PATH: [...new Set(paths.filter(Boolean))].join(":") };
 }
