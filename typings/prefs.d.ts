@@ -15,6 +15,9 @@ declare namespace _ZoteroTypes {
       "marginalia": boolean;
       "selectionShortcut": string;
       "selectionPrompt": string;
+      "mcpEnabled": boolean;
+      "mcpPort": number;
+      "mcpSyncedAgents": string;
     };
   }
 }

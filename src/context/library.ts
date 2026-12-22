@@ -1,10 +1,6 @@
 import { z } from "zod";
 import { paperMetadata } from "./paper";
 
-const turnId = z
-  .string()
-  .min(1)
-  .describe("The turn ID supplied in the prompt.");
 const pagination = {
   cursor: z
     .number()
@@ -17,7 +13,6 @@ const pagination = {
 const filter = z.string().trim().min(1).max(1024).optional();
 
 export const librarySearchSchema = z.strictObject({
-  turnId,
   ...pagination,
   title: filter,
   author: filter,
@@ -32,7 +27,6 @@ export const librarySearchSchema = z.strictObject({
 });
 
 export const libraryCollectionsSchema = z.strictObject({
-  turnId,
   ...pagination,
   name: filter,
 });

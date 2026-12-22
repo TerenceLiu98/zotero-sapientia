@@ -3,6 +3,13 @@ import { config } from "../package.json";
 import type { AgentProfile } from "../src/agents/profile";
 import { saveProfiles, setDefaultProfileId } from "../src/agents/store";
 import type { ChatState } from "../src/chat/controller";
+import { setMcpAgentDeps } from "../src/mcp/agents";
+import {
+  DEFAULT_MCP_PORT,
+  MCP_ENABLED_PREF,
+  MCP_PORT_PREF,
+  MCP_SYNCED_AGENTS_PREF,
+} from "../src/mcp/standalone";
 
 export const ADDON_ID: string = config.addonID;
 export const PREFS_PANE_ID = `${config.addonRef}-prefs`;
@@ -197,9 +204,25 @@ export function use(profile: AgentProfile): void {
   setDefaultProfileId(profile.id);
 }
 
-/** Ends any conversation and forgets the saved agents. */
+/** Ends any conversation, stops the MCP server, and forgets saved state. */
 export async function reset(): Promise<void> {
   await plugin().chat.shutdown();
+  const mcp = plugin().mcp;
+  if (Zotero.Prefs.get(MCP_ENABLED_PREF, true) !== false) {
+    Zotero.Prefs.set(MCP_ENABLED_PREF, false, true);
+  }
+  await until(() => {
+    const state = mcp.getState();
+    return (
+      !state.server.running &&
+      state.server.error === null &&
+      !state.syncing &&
+      Object.values(state.agents).every((agent) => !agent.busy)
+    );
+  });
+  Zotero.Prefs.set(MCP_SYNCED_AGENTS_PREF, "", true);
+  Zotero.Prefs.set(MCP_PORT_PREF, DEFAULT_MCP_PORT, true);
+  setMcpAgentDeps(null);
   saveProfiles([]);
   setDefaultProfileId("");
 }

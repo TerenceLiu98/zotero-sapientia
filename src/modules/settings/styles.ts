@@ -82,6 +82,37 @@ export const SETTINGS_STYLES = `
   padding: var(--sap-ui-space-2) var(--sap-ui-space-3);
   color: var(--sap-ui-muted);
 }
+.sap-prefs-mcp-port .sap-prefs-option-actions { flex-wrap: wrap; }
+.sap-prefs-mcp-port input { inline-size: 96px; }
+.sap-prefs-mcp-address {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: end;
+  font: var(--sap-ui-text-small)/1.4 var(--sap-ui-mono);
+}
+.sap-prefs-mcp-agent {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--sap-ui-space-2) var(--sap-ui-space-3);
+  min-height: 42px;
+  padding: var(--sap-ui-space-2) var(--sap-ui-space-3);
+}
+.sap-prefs-mcp-agent .sap-ui-switch { justify-self: end; }
+.sap-prefs-mcp-agent-status {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sap-ui-space-2);
+}
+.sap-prefs-mcp-agent-status > [hidden] { display: none; }
+.sap-prefs-mcp-agent-error, .sap-prefs-mcp-inline-error {
+  color: var(--sap-ui-danger);
+  font-size: var(--sap-ui-text-small);
+  overflow-wrap: anywhere;
+}
+.sap-prefs-mcp-error { margin-block-start: var(--sap-ui-space-3); }
 .sap-prefs [data-action="add"] { margin-block-start: var(--sap-ui-space-3); }
 .sap-prefs-editor {
   display: flex;

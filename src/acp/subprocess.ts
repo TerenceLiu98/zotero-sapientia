@@ -49,6 +49,73 @@ export function subprocess(): Subprocess {
     .Subprocess as Subprocess;
 }
 
+export interface CommandResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+}
+
+/** Runs a command to completion, killing it if it exceeds timeoutMs. */
+export async function runCommand({
+  command,
+  args,
+  env,
+  timeoutMs,
+}: {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  timeoutMs: number;
+}): Promise<CommandResult> {
+  const proc = await subprocess().call({
+    command,
+    arguments: args,
+    environment: env,
+    stderr: "pipe",
+  });
+  const readAll = async (pipe: GeckoPipeReader) => {
+    let output = "";
+    try {
+      for (let chunk; (chunk = await pipe.readString());) output += chunk;
+    } catch {
+      // A killed process closes its pipes.
+    }
+    return output;
+  };
+  const stdout = readAll(proc.stdout);
+  const stderr = readAll(proc.stderr);
+  let finished = false;
+  const completion = Promise.all([stdout, stderr, proc.wait()]).then(
+    ([out, err, exit]) => {
+      finished = true;
+      return {
+        exitCode: exit.exitCode,
+        stdout: out,
+        stderr: err,
+        timedOut: false,
+      };
+    },
+  );
+  const timeout = Zotero.Promise.delay(timeoutMs).then(async () => {
+    if (finished) return null;
+    try {
+      await proc.kill(0);
+    } catch {
+      // The process may have exited just as the timeout fired.
+    }
+    try {
+      await proc.wait();
+    } catch {
+      // Ignore a process that already exited.
+    }
+    const [out, err] = await Promise.all([stdout, stderr]);
+    return { exitCode: -1, stdout: out, stderr: err, timedOut: true };
+  });
+  const result = await Promise.race([completion, timeout]);
+  return result ?? completion;
+}
+
 /** Runs a short helper to completion and returns what it wrote to stdout. */
 export async function runHelper(
   command: string,

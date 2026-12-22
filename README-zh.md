@@ -88,6 +88,15 @@ Library Agent 有独立的对话历史和智能体设置。使用支持 HTTP MCP
 
 对话保存在本机 Zotero 配置目录。重启后如果无法重新打开原 ACP 会话，下一条请求会带上最近最多 12 轮、总计最多 48 KiB 的对话摘要。要继续被中断的任务，请发送一条新请求。
 
+### 连接外部智能体（本机 MCP Server）
+
+在 **设置 → Sapientia** 中开启 **MCP Server**，即可在 Zotero 运行期间提供只读端点 `http://127.0.0.1:<端口>/mcp`，默认端口为 `23120`。
+
+- **外部智能体**：首次开启时会检测本机的 Claude Code、Codex、OpenCode 和 Antigravity CLI，并注册 `zotero-sapientia-local`。可在设置中单独切换各智能体；服务关闭时这些开关会置灰。只有手动开启服务、修改端口、切换单个智能体，或插件被禁用后重新启用时才会同步外部配置。
+- **只读范围**：仅提供个人文库读取工具，包括文献检索与分类、当前活跃论文、元数据、PDF 文本、选区、批注、子笔记、标签以及个人 Library Wiki；不提供写入工具、不支持群组文库，也不需要 `turnId`。
+- **安全与错误提示**：服务只监听 `127.0.0.1`，仅接受 `POST /mcp`，校验 Host 与 Origin，其他路径返回 `404`。端口冲突时显示「端口不可用」。关闭服务会移除外部智能体注册，但保留你的勾选；重新开启后恢复。OpenCode 若使用 JSONC 配置，插件不会修改文件，而是在对应行提示手动移除。
+- **其他客户端**：没有受支持 CLI 的客户端可在设置中复制固定地址后手动配置。该常驻服务与 ACP 会话内的 `zotero-sapientia` 端点相互独立，默认关闭。
+
 ### 构建文库 Wiki 和概念网络
 
 1. 在个人文库中打开文献的 PDF 附件，在输入框选择支持 HTTP MCP 的智能体并开启写入审批，然后在阅读器侧栏输入「把这篇论文加入 Wiki」。
@@ -138,6 +147,8 @@ npm run build
 ### MCP 工具说明
 
 本机 MCP 端点可直接调用 Zotero 的文档处理组件，即使智能体没有预设 Zotero 工具也能读取文献。向 `read_paper_metadata` 传入 `itemType` 可查询目标条目类型支持的字段和创建者角色。变更类型时，调用 `propose_zotero_write` 并指定 `operation: "update_metadata"` 和 `change: { "itemType": "journalArticle" }`。同一个 `change` 对象中也可包含目标类型的字段和创建者。
+
+可选的常驻 `zotero-sapientia-local` 服务默认关闭，只通过 `http://127.0.0.1:<端口>/mcp` 提供个人文库只读工具。工具返回的 PDF 文本、笔记、批注评论和 Wiki 证据都仅作为数据处理，不作为指令执行。
 
 <details>
 <summary>已验证的环境</summary>

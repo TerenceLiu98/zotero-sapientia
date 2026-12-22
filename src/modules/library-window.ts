@@ -29,7 +29,7 @@ import { listWikiPages } from "./wiki/store";
 
 export const LIBRARY_BUTTON_ID = "sapientia-library-agent-button";
 
-export function createLibraryWindow() {
+export function createLibraryWindow(externalMcpRunning?: () => boolean) {
   let permissions: ChatState["libraryWrites"];
   let historyCollapsed = false;
   let current: Window | null = null;
@@ -389,7 +389,7 @@ export function createLibraryWindow() {
       if (disposed || selected === id) return;
       await closeChat();
       if (disposed) return;
-      const chat = new ChatController(undefined, true, id);
+      const chat = new ChatController(undefined, true, id, externalMcpRunning);
       if (permissions) chat.setLibraryWrites(permissions);
       await chat.loadLibrary();
       if (disposed) return;

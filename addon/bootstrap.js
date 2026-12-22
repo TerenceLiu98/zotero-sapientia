@@ -26,7 +26,9 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
     `${rootURI}content/scripts/__addonRef__.js`,
     ctx,
   );
-  await Zotero.__addonInstance__.hooks.onStartup();
+  await Zotero.__addonInstance__.hooks.onStartup({
+    resumeMcpAgents: reason === ADDON_ENABLE || reason === ADDON_INSTALL,
+  });
 }
 
 async function onMainWindowLoad({ window }, reason) {
@@ -43,6 +45,8 @@ async function shutdown({ id, version, resourceURI, rootURI }, reason) {
   if (Zotero.__addonInstance__) {
     await Zotero.__addonInstance__.hooks.onShutdown({
       appShutdown: reason === APP_SHUTDOWN,
+      removeMcpRegistrations:
+        reason === ADDON_DISABLE || reason === ADDON_UNINSTALL,
     });
   }
 

@@ -1,0 +1,343 @@
+import { assert } from "chai";
+import {
+  detectMcpAgents,
+  MCP_AGENT_IDS,
+  MCP_SERVER_NAME,
+  registerMcpAgent,
+  removeMcpAgent,
+  setMcpAgentDeps,
+  type McpAgentId,
+} from "../src/mcp/agents";
+import {
+  MCP_ENABLED_PREF,
+  MCP_PORT_PREF,
+  MCP_SYNCED_AGENTS_PREF,
+} from "../src/mcp/standalone";
+import {
+  freePort,
+  makeFakeAgents,
+  openCodeConfigPath,
+  writeOpenCodeConfig,
+} from "./mcp-support";
+import { ADDON_ID, plugin, reset, until } from "./helpers";
+
+async function enable(port: number, synced: string) {
+  Zotero.Prefs.set(MCP_SYNCED_AGENTS_PREF, synced, true);
+  Zotero.Prefs.set(MCP_PORT_PREF, port, true);
+  Zotero.Prefs.set(MCP_ENABLED_PREF, true, true);
+  await until(() => {
+    const server = plugin().mcp.getState().server;
+    return server.running || server.error !== null;
+  });
+  await settle();
+}
+
+async function settle() {
+  await until(() => {
+    const state = plugin().mcp.getState();
+    return (
+      !state.syncing &&
+      Object.values(state.agents).every((agent) => !agent.busy)
+    );
+  });
+}
+
+async function disable() {
+  Zotero.Prefs.set(MCP_ENABLED_PREF, false, true);
+  await until(() => {
+    const state = plugin().mcp.getState();
+    return (
+      !state.server.running &&
+      state.server.error === null &&
+      !state.syncing &&
+      Object.values(state.agents).every((agent) => !agent.busy)
+    );
+  });
+}
+
+function syncedAgents(): McpAgentId[] {
+  return JSON.parse(
+    Zotero.Prefs.get(MCP_SYNCED_AGENTS_PREF, true) as string,
+  ) as McpAgentId[];
+}
+
+const URL = "http://127.0.0.1:23120/mcp";
+
+describe("external MCP agent registration", function () {
+  this.timeout(60000);
+
+  beforeEach(reset);
+
+  it("detects agents and runs the exact CLI commands", async function () {
+    const fake = await makeFakeAgents();
+    setMcpAgentDeps(fake.deps);
+    const detected = await detectMcpAgents();
+    assert.deepEqual(
+      detected.map(({ id, executable }) => [id, Boolean(executable)]),
+      MCP_AGENT_IDS.map((id) => [id, true]),
+    );
+
+    assert.isTrue((await registerMcpAgent("claude", URL)).ok);
+    assert.deepEqual(await fake.lines(), [
+      `claude mcp remove --scope user ${MCP_SERVER_NAME}`,
+      `claude mcp add --transport http --scope user ${MCP_SERVER_NAME} ${URL}`,
+    ]);
+
+    await IOUtils.writeUTF8(fake.log, "");
+    assert.isTrue((await registerMcpAgent("codex", URL)).ok);
+    assert.deepEqual(await fake.lines(), [
+      `codex mcp remove ${MCP_SERVER_NAME}`,
+      `codex mcp add ${MCP_SERVER_NAME} --url ${URL}`,
+    ]);
+
+    await IOUtils.writeUTF8(fake.log, "");
+    assert.isTrue((await registerMcpAgent("antigravity", URL)).ok);
+    assert.deepEqual(await fake.lines(), [
+      `agy mcp add --type http ${MCP_SERVER_NAME} ${URL}`,
+    ]);
+
+    await IOUtils.writeUTF8(fake.log, "");
+    assert.isTrue((await registerMcpAgent("opencode", URL)).ok);
+    assert.deepEqual(await fake.lines(), [
+      `opencode mcp add --global --url ${URL} ${MCP_SERVER_NAME}`,
+    ]);
+
+    await IOUtils.writeUTF8(fake.log, "");
+    for (const id of ["claude", "codex", "antigravity"] as const) {
+      assert.isTrue((await removeMcpAgent(id)).ok, id);
+    }
+    assert.sameMembers(await fake.lines(), [
+      `claude mcp remove --scope user ${MCP_SERVER_NAME}`,
+      `codex mcp remove ${MCP_SERVER_NAME}`,
+      `agy mcp remove ${MCP_SERVER_NAME}`,
+    ]);
+  });
+
+  it("removes OpenCode strict JSON entries and leaves JSONC untouched", async function () {
+    const fake = await makeFakeAgents();
+    setMcpAgentDeps(fake.deps);
+    const path = await writeOpenCodeConfig(
+      fake,
+      JSON.stringify({
+        model: "keep",
+        mcp: {
+          servers: {
+            other: { type: "remote", url: "https://example.test/mcp" },
+            [MCP_SERVER_NAME]: { type: "remote", url: URL },
+          },
+        },
+      }),
+    );
+    assert.isTrue((await removeMcpAgent("opencode")).ok);
+    const updated = JSON.parse(await IOUtils.readUTF8(path));
+    assert.equal(updated.model, "keep");
+    assert.deepEqual(updated.mcp.servers, {
+      other: { type: "remote", url: "https://example.test/mcp" },
+    });
+
+    const jsoncFake = await makeFakeAgents();
+    const jsoncPath = await writeOpenCodeConfig(
+      jsoncFake,
+      `{
+  // keep this comment
+  "mcp": {
+    "servers": {
+      "${MCP_SERVER_NAME}": { "type": "remote", "url": "${URL}" }
+    }
+  }
+}
+`,
+    );
+    const result = await removeMcpAgent("opencode", jsoncFake.deps);
+    assert.isFalse(result.ok);
+    assert.equal(!result.ok && result.error, "manual");
+    assert.include(await IOUtils.readUTF8(jsoncPath), "keep this comment");
+    assert.include(await IOUtils.readUTF8(jsoncPath), MCP_SERVER_NAME);
+    assert.deepEqual(await jsoncFake.lines(), []);
+  });
+
+  it("isolates failures and command timeouts between agents", async function () {
+    const fake = await makeFakeAgents({ fail: ["codex"] });
+    const claude = await registerMcpAgent("claude", URL, fake.deps);
+    const codex = await registerMcpAgent("codex", URL, fake.deps);
+    assert.isTrue(claude.ok);
+    assert.isFalse(codex.ok);
+    assert.equal(!codex.ok && codex.error, "failed");
+
+    await fake.clearFail("codex");
+    assert.isTrue((await registerMcpAgent("codex", URL, fake.deps)).ok);
+
+    const missing = await makeFakeAgents({ missing: ["antigravity"] });
+    const detected = await detectMcpAgents(missing.deps);
+    assert.isNull(detected.find(({ id }) => id === "antigravity")!.executable);
+    assert.isNotNull(detected.find(({ id }) => id === "claude")!.executable);
+    const notFound = await registerMcpAgent("antigravity", URL, missing.deps);
+    assert.isFalse(notFound.ok);
+    assert.equal(!notFound.ok && notFound.error, "not-found");
+    assert.deepEqual(await missing.lines(), []);
+
+    const slow = await makeFakeAgents({
+      sleep: ["antigravity"],
+      timeoutMs: 250,
+    });
+    const started = Date.now();
+    const timedOut = await registerMcpAgent("antigravity", URL, slow.deps);
+    assert.isFalse(timedOut.ok);
+    assert.isAtMost(Date.now() - started, 3000);
+  });
+
+  it("does not touch processes or config files without injected dependencies", async function () {
+    const fake = await makeFakeAgents();
+    setMcpAgentDeps(null);
+    const detected = await detectMcpAgents();
+    assert.isTrue(detected.every(({ executable }) => executable === null));
+    assert.isFalse((await registerMcpAgent("claude", URL)).ok);
+    assert.isFalse((await removeMcpAgent("opencode")).ok);
+    assert.deepEqual(await fake.lines(), []);
+    assert.isFalse(await IOUtils.exists(openCodeConfigPath(fake)));
+  });
+
+  it("syncs on first enable, keeps selection on disable, and toggles one agent", async function () {
+    const fake = await makeFakeAgents();
+    setMcpAgentDeps(fake.deps);
+    const port = await freePort();
+    await enable(port, "");
+    assert.deepEqual(syncedAgents(), [...MCP_AGENT_IDS]);
+    const lines = await fake.lines();
+    for (const id of MCP_AGENT_IDS) {
+      const cli = id === "antigravity" ? "agy" : id;
+      assert.isTrue(
+        lines.some((line) => line.startsWith(`${cli} mcp add`)),
+        id,
+      );
+    }
+
+    await plugin().mcp.toggleAgent("codex", false);
+    await settle();
+    assert.notInclude(syncedAgents(), "codex");
+    assert.isTrue(
+      (await fake.lines()).some((line) =>
+        line.startsWith(`codex mcp remove ${MCP_SERVER_NAME}`),
+      ),
+    );
+    await plugin().mcp.toggleAgent("codex", true);
+    await settle();
+    assert.include(syncedAgents(), "codex");
+
+    const configPath = await writeOpenCodeConfig(
+      fake,
+      JSON.stringify({
+        mcp: { servers: { [MCP_SERVER_NAME]: { type: "remote", url: URL } } },
+      }),
+    );
+    await disable();
+    assert.isTrue(await IOUtils.exists(configPath));
+    assert.notInclude(await IOUtils.readUTF8(configPath), MCP_SERVER_NAME);
+    assert.deepEqual(syncedAgents(), [...MCP_AGENT_IDS]);
+
+    const before = (await fake.lines()).length;
+    Zotero.Prefs.set(MCP_ENABLED_PREF, true, true);
+    await until(() => plugin().mcp.getState().server.running);
+    await settle();
+    assert.include(syncedAgents(), "codex");
+    assert.isAbove((await fake.lines()).length, before);
+    await disable();
+  });
+
+  it("treats an explicit empty list as no agents and resyncs on port change", async function () {
+    const fake = await makeFakeAgents();
+    setMcpAgentDeps(fake.deps);
+    const port = await freePort();
+    await enable(port, "[]");
+    assert.deepEqual(await fake.lines(), []);
+    assert.isTrue(
+      Object.values(plugin().mcp.getState().agents).every(
+        (agent) => !agent.selected,
+      ),
+    );
+
+    await plugin().mcp.toggleAgent("claude", true);
+    await settle();
+    assert.deepEqual(syncedAgents(), ["claude"]);
+    assert.include(
+      (await fake.lines()).at(-1)!,
+      `claude mcp add --transport http --scope user ${MCP_SERVER_NAME} http://127.0.0.1:${port}/mcp`,
+    );
+
+    const nextPort = await freePort();
+    Zotero.Prefs.set(MCP_PORT_PREF, nextPort, true);
+    await until(() => {
+      const server = plugin().mcp.getState().server;
+      return server.running && server.port === nextPort;
+    });
+    await settle();
+    assert.include(
+      (await fake.lines()).at(-1)!,
+      `http://127.0.0.1:${nextPort}/mcp`,
+    );
+    await disable();
+  });
+
+  it("reports a failed agent, retries it, and awaits cleanup on disable", async function () {
+    const fake = await makeFakeAgents({ fail: ["codex"] });
+    setMcpAgentDeps(fake.deps);
+    const port = await freePort();
+    await enable(port, '["claude","codex"]');
+    assert.equal(plugin().mcp.getState().agents.codex.error, "failed");
+    assert.isNull(plugin().mcp.getState().agents.claude.error);
+    await fake.clearFail("codex");
+    await plugin().mcp.retryAgent("codex");
+    await settle();
+    assert.isNull(plugin().mcp.getState().agents.codex.error);
+
+    const slow = await makeFakeAgents({ sleep: ["claude"], timeoutMs: 300 });
+    setMcpAgentDeps(slow.deps);
+    await disable();
+    Zotero.Prefs.set(MCP_SYNCED_AGENTS_PREF, '["claude"]', true);
+    Zotero.Prefs.set(MCP_ENABLED_PREF, true, true);
+    await until(() => plugin().mcp.getState().server.running);
+    await settle();
+    const started = Date.now();
+    await disable();
+    assert.isAtLeast(Date.now() - started, 200);
+    assert.isTrue(
+      (await slow.lines()).some((line) =>
+        line.startsWith(`claude mcp remove --scope user ${MCP_SERVER_NAME}`),
+      ),
+    );
+  });
+
+  it("removes registrations before an addon disable settles and restores on enable", async function () {
+    const fake = await makeFakeAgents();
+    setMcpAgentDeps(fake.deps);
+    const port = await freePort();
+    await enable(port, '["claude"]');
+    const count = (await fake.lines()).length;
+    const { AddonManager } = ChromeUtils.importESModule(
+      "resource://gre/modules/AddonManager.sys.mjs",
+    );
+    const addon = await AddonManager.getAddonByID(ADDON_ID);
+    assert.isOk(addon);
+    await addon.disable();
+    await until(() => Zotero.Sapientia === undefined);
+    const afterDisable = await fake.lines();
+    assert.isAbove(afterDisable.length, count);
+    assert.isTrue(
+      afterDisable
+        .slice(count)
+        .some((line) =>
+          line.startsWith(`claude mcp remove --scope user ${MCP_SERVER_NAME}`),
+        ),
+    );
+
+    await addon.enable();
+    await until(() => Boolean(Zotero.Sapientia?.data.initialized));
+    await until(() => Zotero.Sapientia!.mcp.getState().server.running);
+    await settle();
+    assert.include(
+      (await fake.lines()).at(-1)!,
+      `claude mcp add --transport http --scope user ${MCP_SERVER_NAME}`,
+    );
+    await reset();
+  });
+});

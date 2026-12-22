@@ -2,6 +2,11 @@ import { config } from "../package.json";
 import { secretValues } from "./agents/secrets";
 import { loadProfiles } from "./agents/store";
 import { ChatController } from "./chat/controller";
+import { setMcpAgentDeps, systemMcpAgentDeps } from "./mcp/agents";
+import {
+  createStandaloneMcpService,
+  type StandaloneMcpService,
+} from "./mcp/standalone";
 import { renderSettingsPane } from "./modules/settings/pane";
 import { createLibraryWindow } from "./modules/library-window";
 import { rewriteMarginaliaDraft } from "./modules/marginalia/agent";
@@ -29,10 +34,16 @@ export interface Plugin {
   };
   /** The conversation the sidebar shows. */
   chat: ChatController;
+  /** The standalone read-only MCP server and its external agent registrations. */
+  mcp: StandaloneMcpService;
   hooks: {
-    onStartup(): Promise<void>;
-    /** @param appShutdown true when Zotero itself is quitting */
-    onShutdown(options: { appShutdown: boolean }): Promise<void>;
+    onStartup(options?: { resumeMcpAgents?: boolean }): Promise<void>;
+    onShutdown(options: {
+      /** true when Zotero itself is quitting */
+      appShutdown: boolean;
+      /** true when the plugin is disabled or uninstalled */
+      removeMcpRegistrations: boolean;
+    }): Promise<void>;
     onMainWindowLoad(window: Window): void;
     onMainWindowUnload(window: Window): void;
     onPrefsEvent(type: "load", data: { window: Window }): void;
@@ -40,8 +51,11 @@ export interface Plugin {
 }
 
 export function createPlugin(): Plugin {
-  const chat = new ChatController();
-  const library = createLibraryWindow();
+  const mcp = createStandaloneMcpService();
+  const chat = new ChatController(undefined, false, undefined, () =>
+    mcp.isRunning(),
+  );
+  const library = createLibraryWindow(() => mcp.isRunning());
   let starting: Promise<void> | null = null;
   let stopping = false;
   const sidebars = new Map<
@@ -91,7 +105,7 @@ export function createPlugin(): Plugin {
     disposeSettingsPane = null;
   }
 
-  async function start(): Promise<void> {
+  async function start(resumeMcpAgents = false): Promise<void> {
     await Promise.all([
       Zotero.initializationPromise,
       Zotero.unlockPromise,
@@ -101,6 +115,7 @@ export function createPlugin(): Plugin {
     installGlobals();
     initLocale();
     refreshSecrets();
+    if (__env__ !== "test") setMcpAgentDeps(systemMcpAgentDeps());
     // Whoever changes the saved agents, the credentials to mask follow.
     secretsObserver = Zotero.Prefs.registerObserver(
       `${config.prefsPrefix}.profiles`,
@@ -160,21 +175,23 @@ export function createPlugin(): Plugin {
       onMainWindowLoad(window);
     }
 
+    await mcp.startup(resumeMcpAgents);
     plugin.data.initialized = true;
   }
 
   const plugin: Plugin = {
     data: { initialized: false },
     chat,
+    mcp,
     hooks: {
       // Zotero calls startup more than once for a plugin that is installed
       // while it is enabled, so the second call joins the first.
-      onStartup(): Promise<void> {
-        starting ??= start();
+      onStartup(options): Promise<void> {
+        starting ??= start(options?.resumeMcpAgents === true);
         return starting;
       },
 
-      async onShutdown({ appShutdown }) {
+      async onShutdown({ appShutdown, removeMcpRegistrations }) {
         stopping = true;
         await starting;
         if (marginaliaObserver !== undefined)
@@ -186,6 +203,7 @@ export function createPlugin(): Plugin {
           release();
         }
         await Promise.all([chat.shutdown(), library.shutdown()]);
+        await mcp.shutdown(removeMcpRegistrations);
         Zotero.Sapientia = undefined;
       },
 
@@ -206,7 +224,7 @@ export function createPlugin(): Plugin {
           logError("The settings pane has no root element");
           return;
         }
-        disposeSettingsPane = renderSettingsPane(doc, container);
+        disposeSettingsPane = renderSettingsPane(doc, container, mcp);
       },
     },
   };
