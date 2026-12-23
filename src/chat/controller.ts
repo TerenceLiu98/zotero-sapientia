@@ -1000,7 +1000,7 @@ function promptBlocks(
   if (libraryWrites && toolTurnId) {
     blocks.push({
       type: "text",
-      text: `Use the zotero-sapientia tools with turnId "${toolTurnId}" for the personal Zotero library. Use search_library and list_library_collections, then pass itemKey or itemID to read tools and cite exact PDF URIs. Use propose_zotero_write for requested writes, in batches of at most 50 operations, and wait for results. For bibliographic corrections use your available sources and supply evidence URLs and summaries. Report unresolved records with report_metadata_unresolved when evidence conflicts or is unreliable. The current mode is ${libraryWrites.direct ? "direct writes" : "batch approval"}. Tag deletion is ${libraryWrites.tagDeletion ? "enabled" : "disabled"}.`,
+      text: `Use the zotero-sapientia tools with turnId "${toolTurnId}" for the personal Zotero library. Use search_library and list_library_collections, then pass itemKey or itemID to read tools and cite exact PDF URIs. search_library supports date filters, keyword or indexed full-text query modes, sorting, and offset pagination. Use propose_zotero_write for requested writes, in batches of at most 50 operations, and wait for results. For bibliographic corrections use your available sources and supply evidence URLs and summaries. Report unresolved records with report_metadata_unresolved when evidence conflicts or is unreliable. The current mode is ${libraryWrites.direct ? "direct writes" : "batch approval"}. Tag deletion is ${libraryWrites.tagDeletion ? "enabled" : "disabled"}.`,
     });
   }
   if (paper) {

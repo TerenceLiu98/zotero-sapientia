@@ -66,7 +66,7 @@ const activePaperSchema = z.strictObject({});
 
 const descriptions = {
   search_library:
-    "Read-only external access: search regular papers in My Library. Combine title, author, DOI, year, tag, and collection filters. Use cursor with the same filters to continue.",
+    "Read-only external access: search regular papers in My Library. Combine title, author, DOI, year, tag, collection, and added/modified date filters. Use query with queryMode for keyword or indexed PDF full-text search (prefer terms of 3+ characters or quoted phrases). Sort results and use nextOffset with the same filters to continue.",
   list_library_collections:
     "Read-only external access: list collections in My Library with optional name filtering. Use cursor to continue.",
   get_active_paper:
@@ -229,7 +229,6 @@ export async function callStandaloneTool(
         abstract: metadata.abstract || null,
         doi: metadata.doi || null,
         year: metadata.year || null,
-        itemType: Zotero.ItemTypes.getName(target.item.itemTypeID),
         attachment: target.paper?.attachment ?? null,
         attachments: paperAttachments(target.item).map(describeAttachment),
       });

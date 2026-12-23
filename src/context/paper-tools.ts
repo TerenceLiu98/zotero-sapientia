@@ -158,7 +158,7 @@ const readers = {
 const libraryReaders = {
   search_library: {
     description:
-      "Search regular papers in the personal Zotero library. Combine title, author, DOI, year, tag, and collection filters. Use nextCursor with the same filters to continue.",
+      "Search regular papers in the personal Zotero library. Combine title, author, DOI, year, tag, collection, and added/modified date filters. Use query with queryMode for keyword or indexed PDF full-text search (prefer terms of 3+ characters or quoted phrases), sort results, and use nextOffset with the same filters to continue.",
     schema: z.strictObject({
       turnId: target.turnId,
       ...librarySearchSchema.shape,
@@ -715,7 +715,6 @@ export async function callPaperTool(
         abstract: metadata.abstract || null,
         doi: metadata.doi || null,
         year: metadata.year || null,
-        itemType: Zotero.ItemTypes.getName(item.itemTypeID),
         editableItemTypes: types.map(({ name }) => name),
         editableItemType: selectedType?.name ?? null,
         editableFields: selectedType ? metadataFieldNames(selectedType.id) : [],

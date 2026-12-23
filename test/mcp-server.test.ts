@@ -188,11 +188,16 @@ describe("standalone MCP server", function () {
       itemID: 1,
       itemKey: "ABCD1234",
       libraryID: Zotero.Libraries.userLibraryID,
+      itemType: "journalArticle",
       title: "Prompt paper",
       authors: [],
       abstract: "",
       doi: "",
       year: "",
+      publicationTitle: "",
+      dateAdded: "",
+      dateModified: "",
+      url: "",
     };
     use(agent.profile(["--capabilities", '{"mcpCapabilities":{"http":true}}']));
     const chat = plugin().chat;
@@ -467,6 +472,8 @@ describe("standalone MCP server", function () {
     });
     const paper = pdf.parentItem!;
     paper.addTag("mcp-external-tag");
+    paper.setField("publicationTitle", "External Journal");
+    paper.setField("url", `https://example.test/${marker}`);
     const collection = new Zotero.Collection({
       name: `MCP collection ${marker}`,
       libraryID: Zotero.Libraries.userLibraryID,
@@ -528,6 +535,39 @@ describe("standalone MCP server", function () {
       search.items.map(({ itemID }: { itemID: number }) => itemID),
       [paper.id],
     );
+    assert.equal(search.total, 1);
+    assert.isNull(search.nextOffset);
+    const searchItem = search.items[0];
+    assert.notProperty(searchItem, "abstract");
+    assert.equal(searchItem.itemType, "journalArticle");
+    assert.equal(searchItem.publicationTitle, "External Journal");
+    assert.match(
+      searchItem.dateAdded,
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/,
+    );
+    assert.match(
+      searchItem.dateModified,
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/,
+    );
+    const withAbstract = value(
+      await toolCall(port, "search_library", {
+        title: marker,
+        tag: "mcp-external-tag",
+        includeAbstract: true,
+      }),
+    );
+    assert.include(withAbstract.items[0].abstract, marker);
+    await Zotero.FullText.indexItems([pdf.id], { ignoreErrors: true });
+    const fulltext = value(
+      await toolCall(port, "search_library", {
+        query: "external",
+        queryMode: "fulltext",
+      }),
+    );
+    assert.deepEqual(
+      fulltext.items.map(({ itemID }: { itemID: number }) => itemID),
+      [paper.id],
+    );
     const collections = value(
       await toolCall(port, "list_library_collections", {
         name: marker,
@@ -545,6 +585,14 @@ describe("standalone MCP server", function () {
     );
     assert.equal(metadata.itemID, paper.id);
     assert.include(metadata.title, marker);
+    assert.include(metadata.abstract, marker);
+    assert.equal(metadata.publicationTitle, "External Journal");
+    assert.equal(metadata.url, `https://example.test/${marker}`);
+    assert.match(metadata.dateAdded, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    assert.match(
+      metadata.dateModified,
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/,
+    );
     assert.deepEqual(
       metadata.attachments.map(({ itemID }: { itemID: number }) => itemID),
       [pdf.id],
