@@ -449,9 +449,9 @@ describe("standalone MCP server", function () {
     assert.isTrue(
       failed(await callStandaloneTool("read_paper_metadata", {}, noActive)),
     );
-    assert.isTrue(
-      failed(await toolCall(port, "get_active_paper", { extra: true })),
-    );
+    const extra = await toolCall(port, "get_active_paper", { extra: true });
+    assert.isTrue(extra.isError);
+    assert.match(extra.content[0].text, /^Invalid arguments/);
   });
 
   it("reads personal library papers, active paper, selection, annotations and Wiki", async function () {
@@ -647,6 +647,31 @@ describe("standalone MCP server", function () {
         pageLabel: "2",
         uri: `zotero://open-pdf/library/items/${pdf.key}?page=2`,
       });
+
+      const callWithoutArguments = async (name: string) => {
+        const response = await rawHttpRequest(
+          port,
+          postRequest({
+            port,
+            body: jsonRpcRequest("tools/call", { name }),
+            origin: null,
+          }),
+        );
+        assert.equal(response.status, 200, response.raw);
+        const message = parseRpc(response);
+        assert.isDefined(message.result, JSON.stringify(message));
+        return message.result;
+      };
+      assert.equal(
+        value(await callWithoutArguments("get_active_paper")).itemID,
+        paper.id,
+      );
+      assert.include(
+        value(await callWithoutArguments("read_wiki")).pages.map(
+          ({ key }: { key: string }) => key,
+        ),
+        wikiNote.key,
+      );
     } finally {
       win.Zotero_Tabs.close(reader.tabID);
     }
@@ -775,6 +800,14 @@ describe("standalone MCP server", function () {
     assert.isTrue(
       (await toolCall(port, "read_paper_metadata", { itemID: trashedItem.id }))
         .isError,
+    );
+    assert.isTrue(
+      (
+        await toolCall(port, "read_paper_pdf", {
+          itemID: trashed.id,
+          page: 1,
+        })
+      ).isError,
     );
     assert.isTrue(
       (

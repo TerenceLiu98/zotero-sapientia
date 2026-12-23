@@ -207,11 +207,19 @@ async function removeOpenCodeEntry(
       continue;
     delete (servers as Record<string, unknown>)[MCP_SERVER_NAME];
     const trailing = file.text.endsWith("\n") ? "\n" : "";
-    await IOUtils.writeUTF8(
-      file.path,
-      JSON.stringify(data, null, 2) + trailing,
-      { tmpPath: `${file.path}.tmp` },
-    );
+    const content = JSON.stringify(data, null, 2) + trailing;
+    const targetFile = Zotero.File.pathToFile(file.path);
+    if (targetFile.isSymlink()) {
+      const linkTarget = targetFile.target;
+      const resolved = PathUtils.isAbsolute(linkTarget)
+        ? linkTarget
+        : PathUtils.join(PathUtils.parent(file.path)!, linkTarget);
+      await IOUtils.writeUTF8(resolved, content);
+    } else {
+      await IOUtils.writeUTF8(file.path, content, {
+        tmpPath: `${file.path}.tmp`,
+      });
+    }
   }
   return { ok: true };
 }

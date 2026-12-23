@@ -114,9 +114,11 @@ export function createStandaloneMcpService(): StandaloneMcpService {
   const listeners = new Set<(state: McpServiceState) => void>();
   const busy = new Set<McpAgentId>();
   const errors = new Map<McpAgentId, McpAgentError>();
+  const removedAfterInvalidation = new Set<McpAgentId>();
   let server: McpHttpServer | null = null;
   let serverError: McpServerState["error"] = null;
   let serverGeneration = 0;
+  let invalidatedGeneration: number | null = null;
   let monitorTimer: ReturnType<typeof setTimeout> | undefined;
   let enabled = false;
   let port = DEFAULT_MCP_PORT;
@@ -241,7 +243,7 @@ export function createStandaloneMcpService(): StandaloneMcpService {
       case "tools/call":
         return callStandaloneTool(
           message.params?.name,
-          message.params?.arguments,
+          message.params?.arguments ?? {},
         )
           .catch((error) => {
             logWarn("Standalone MCP tool failed", error);
@@ -283,12 +285,12 @@ export function createStandaloneMcpService(): StandaloneMcpService {
         action === "register"
           ? await registerMcpAgent(id, server?.url ?? "")
           : await removeMcpAgent(id);
-      if (
-        action === "register" &&
-        (disposed || generation !== serverGeneration || !server)
-      ) {
+      if (action === "register" && generation === invalidatedGeneration) {
         const removed = await removeMcpAgent(id);
-        if (!removed.ok && removed.error !== "not-found") {
+        if (removed.ok || removed.error === "not-found") {
+          removedAfterInvalidation.add(id);
+          errors.delete(id);
+        } else if (!removed.ok) {
           errors.set(id, removed.error);
           logWarn(
             `Could not remove stale MCP server from ${id}`,
@@ -302,6 +304,7 @@ export function createStandaloneMcpService(): StandaloneMcpService {
         (action === "remove" && !result.ok && result.error === "not-found")
       ) {
         errors.delete(id);
+        if (action === "register") removedAfterInvalidation.delete(id);
       } else if (!result.ok) {
         errors.set(id, result.error);
         logWarn(`Could not ${action} MCP server for ${id}`, result.detail);
@@ -427,6 +430,7 @@ export function createStandaloneMcpService(): StandaloneMcpService {
   function onPrefsChanged() {
     if (adjustingPref || disposed) return;
     if (!readEnabled()) {
+      invalidatedGeneration = serverGeneration;
       stopListening();
     }
     void enqueue(reconcile);
@@ -466,6 +470,9 @@ export function createStandaloneMcpService(): StandaloneMcpService {
       for (const observer of observers)
         Zotero.Prefs.unregisterObserver(observer);
       observers = [];
+      if (removeRegistrations) {
+        invalidatedGeneration = serverGeneration;
+      }
       stopListening();
       if (!removeRegistrations) {
         return;
@@ -477,8 +484,12 @@ export function createStandaloneMcpService(): StandaloneMcpService {
       if (left <= 0) return;
       const synced = readSyncedAgents();
       if (!synced.initialized || !synced.agents.length) return;
+      const pending = synced.agents.filter(
+        (id) => !removedAfterInvalidation.has(id),
+      );
+      if (!pending.length) return;
       const cleanup = Promise.all(
-        synced.agents.map(async (id) => {
+        pending.map(async (id) => {
           try {
             const result = await removeMcpAgent(id);
             if (!result.ok && result.error !== "not-found")

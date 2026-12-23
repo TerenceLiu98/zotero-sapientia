@@ -117,13 +117,15 @@ function invalid(name: string, error: z.ZodError) {
 function isPersonalTarget(
   item: Zotero.Item | false | undefined,
 ): item is Zotero.Item {
-  return (
-    !!item &&
-    item.libraryID === Zotero.Libraries.userLibraryID &&
-    !item.deleted &&
-    !item.isFeedItem &&
-    (item.isRegularItem() || item.isPDFAttachment())
-  );
+  if (
+    !item ||
+    item.libraryID !== Zotero.Libraries.userLibraryID ||
+    item.deleted ||
+    item.isFeedItem ||
+    (!item.isRegularItem() && !item.isPDFAttachment())
+  )
+    return false;
+  return !(item.isPDFAttachment() && item.parentItem?.deleted);
 }
 
 async function resolveStandaloneItem({
@@ -140,11 +142,7 @@ async function resolveStandaloneItem({
       : itemKey !== undefined
         ? await Zotero.Items.getByLibraryAndKeyAsync(personal, itemKey)
         : false;
-  if (
-    isPersonalTarget(item) &&
-    (itemID === undefined || item.id === itemID) &&
-    (itemKey === undefined || item.key === itemKey)
-  )
+  if (isPersonalTarget(item) && (itemKey === undefined || item.key === itemKey))
     return item;
 }
 

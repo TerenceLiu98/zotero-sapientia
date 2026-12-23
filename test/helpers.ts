@@ -14,10 +14,12 @@ import {
 export const ADDON_ID: string = config.addonID;
 export const PREFS_PANE_ID = `${config.addonRef}-prefs`;
 
-assert.isNull(
-  getMcpAgentDeps(),
-  "Tests must run on the test build with no injected agent dependencies",
-);
+beforeEach(() => {
+  assert.isNull(
+    getMcpAgentDeps(),
+    "Tests must run on the test build with no injected agent dependencies",
+  );
+});
 
 /** A credential the tests give the agent, recognizable wherever it turns up. */
 export const SECRET = "sapiEntia-secret-token-4711";
