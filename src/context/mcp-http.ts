@@ -22,14 +22,10 @@ const classes = Components.classes as unknown as Record<
 export type McpRpcMessage = z.infer<typeof rpcMessage>;
 
 export interface McpHttpOptions {
-  /** The name reported by initialize. */
-  name: string;
   /** The fixed port, or -1 for an ephemeral port. */
   port: number;
   /** Standalone servers validate Host/Origin and answer only /mcp. */
   standalone: boolean;
-  /** Extra instructions returned by initialize; omitted for ACP. */
-  instructions?: string;
   /** Bearer token for ACP servers; null for standalone servers. */
   token: string | null;
   answer(
@@ -145,6 +141,10 @@ export function startMcpHttpServer(options: McpHttpOptions): McpHttpServer {
       status(405, "Method Not Allowed");
       return;
     }
+    if (closed) {
+      status(404, "Not Found");
+      return;
+    }
     await handlePost(request, response, status);
   }
 
@@ -163,10 +163,6 @@ export function startMcpHttpServer(options: McpHttpOptions): McpHttpServer {
       !PROTOCOL_VERSIONS.includes(request.getHeader("MCP-Protocol-Version"))
     ) {
       status(400, "Unsupported MCP version");
-      return;
-    }
-    if (closed) {
-      status(404, "Not Found");
       return;
     }
     const input = request.bodyInputStream;
@@ -274,7 +270,7 @@ export function startMcpHttpServer(options: McpHttpOptions): McpHttpServer {
  * original shape without instructions.
  */
 export function initializeResult(
-  options: Pick<McpHttpOptions, "name" | "instructions">,
+  options: { name: string; instructions?: string },
   params: Record<string, unknown> | undefined,
 ) {
   const requested = params?.protocolVersion;

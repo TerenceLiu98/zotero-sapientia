@@ -1,12 +1,9 @@
 import { z } from "zod";
 import { listWikiPages } from "../modules/wiki/store";
-import { writeError } from "../writes/approval";
 import {
-  isPersonalPaper,
   libraryCollectionsSchema,
   librarySearchSchema,
   listLibraryCollections,
-  resolveLibraryPaper,
   searchLibrary,
 } from "./library";
 import {
@@ -65,6 +62,7 @@ const attachmentSchema = z.strictObject(attachmentItem);
 const wikiSchema = z.strictObject({
   pageKey: z.string().min(1).optional(),
 });
+const activePaperSchema = z.strictObject({});
 
 const descriptions = {
   search_library:
@@ -101,7 +99,7 @@ export function listStandaloneTools() {
   return [
     tool("search_library", librarySearchSchema),
     tool("list_library_collections", libraryCollectionsSchema),
-    tool("get_active_paper", z.strictObject({})),
+    tool("get_active_paper", activePaperSchema),
     tool("read_paper_metadata", itemSchema),
     tool("read_paper_pdf", pdfSchema),
     tool("read_paper_selection", attachmentSchema),
@@ -116,6 +114,40 @@ function invalid(name: string, error: z.ZodError) {
   return toolError(`Invalid arguments for ${name}: ${z.prettifyError(error)}`);
 }
 
+function isPersonalTarget(
+  item: Zotero.Item | false | undefined,
+): item is Zotero.Item {
+  return (
+    !!item &&
+    item.libraryID === Zotero.Libraries.userLibraryID &&
+    !item.deleted &&
+    !item.isFeedItem &&
+    (item.isRegularItem() || item.isPDFAttachment())
+  );
+}
+
+async function resolveStandaloneItem({
+  itemID,
+  itemKey,
+}: {
+  itemID?: number;
+  itemKey?: string;
+}): Promise<Zotero.Item | undefined> {
+  const personal = Zotero.Libraries.userLibraryID;
+  const item =
+    itemID !== undefined
+      ? await Zotero.Items.getAsync(itemID)
+      : itemKey !== undefined
+        ? await Zotero.Items.getByLibraryAndKeyAsync(personal, itemKey)
+        : false;
+  if (
+    isPersonalTarget(item) &&
+    (itemID === undefined || item.id === itemID) &&
+    (itemKey === undefined || item.key === itemKey)
+  )
+    return item;
+}
+
 type TargetResult =
   { item: Zotero.Item; paper?: PaperContext } | { error: string };
 
@@ -124,10 +156,11 @@ async function resolveTarget(
   deps: StandaloneToolDeps,
 ): Promise<TargetResult> {
   if (args.itemID !== undefined || args.itemKey !== undefined) {
-    const item = await resolveLibraryPaper(args);
+    const item = await resolveStandaloneItem(args);
     if (!item)
       return {
-        error: "Specify an available paper in the personal Zotero library.",
+        error:
+          "Specify an available paper or PDF in the personal Zotero library.",
       };
     const active = deps.activePaper();
     return {
@@ -142,8 +175,8 @@ async function resolveTarget(
   if (!active) return { error: "No active paper is open in Zotero." };
   if (active.libraryID !== Zotero.Libraries.userLibraryID)
     return { error: "No active paper is available in My Library." };
-  const item = await resolveLibraryPaper({ itemID: active.itemID });
-  if (!item || !isPersonalPaper(item))
+  const item = await resolveStandaloneItem({ itemID: active.itemID });
+  if (!item || item.key !== active.itemKey)
     return { error: "No active paper is available in My Library." };
   return { item, paper: active };
 }
@@ -162,8 +195,8 @@ export async function callStandaloneTool(
       if (!parsed.success) return invalid(name, parsed.error);
       try {
         return toolResult(await searchLibrary(parsed.data));
-      } catch (error) {
-        return toolError(writeError(error));
+      } catch {
+        return toolError("The library search could not be completed.");
       }
     }
     case "list_library_collections": {
@@ -171,17 +204,19 @@ export async function callStandaloneTool(
       if (!parsed.success) return invalid(name, parsed.error);
       try {
         return toolResult(listLibraryCollections(parsed.data));
-      } catch (error) {
-        return toolError(writeError(error));
+      } catch {
+        return toolError("The collections could not be listed.");
       }
     }
     case "get_active_paper": {
+      const parsed = activePaperSchema.safeParse(input);
+      if (!parsed.success) return invalid(name, parsed.error);
       const active = deps.activePaper();
       if (!active) return toolError("No active paper is open in Zotero.");
       if (active.libraryID !== Zotero.Libraries.userLibraryID)
         return toolError("No active paper is available in My Library.");
-      const resolved = await resolveLibraryPaper({ itemID: active.itemID });
-      if (!resolved || !isPersonalPaper(resolved))
+      const resolved = await resolveStandaloneItem({ itemID: active.itemID });
+      if (!resolved || resolved.key !== active.itemKey)
         return toolError("No active paper is available in My Library.");
       return toolResult(active);
     }

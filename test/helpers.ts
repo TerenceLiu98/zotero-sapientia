@@ -3,7 +3,7 @@ import { config } from "../package.json";
 import type { AgentProfile } from "../src/agents/profile";
 import { saveProfiles, setDefaultProfileId } from "../src/agents/store";
 import type { ChatState } from "../src/chat/controller";
-import { setMcpAgentDeps } from "../src/mcp/agents";
+import { getMcpAgentDeps, setMcpAgentDeps } from "../src/mcp/agents";
 import {
   DEFAULT_MCP_PORT,
   MCP_ENABLED_PREF,
@@ -13,6 +13,11 @@ import {
 
 export const ADDON_ID: string = config.addonID;
 export const PREFS_PANE_ID = `${config.addonRef}-prefs`;
+
+assert.isNull(
+  getMcpAgentDeps(),
+  "Tests must run on the test build with no injected agent dependencies",
+);
 
 /** A credential the tests give the agent, recognizable wherever it turns up. */
 export const SECRET = "sapiEntia-secret-token-4711";
@@ -168,23 +173,27 @@ const agents: FixtureAgent[] = [];
 
 afterEach(async function () {
   this.timeout(10000);
-  // Only processes the fixture agents reported are touched: never a process
-  // found by name, which could be the Zotero the user has open.
-  const pids = new Set<number>();
-  for (const agent of agents.splice(0)) {
-    for (const entry of await agent.received()) {
-      if (entry.process?.pid) {
-        pids.add(entry.process.pid as number);
-      }
-      if (entry.event === "child" && entry.pid) {
-        pids.add(entry.pid as number);
+  try {
+    // Only processes the fixture agents reported are touched: never a process
+    // found by name, which could be the Zotero the user has open.
+    const pids = new Set<number>();
+    for (const agent of agents.splice(0)) {
+      for (const entry of await agent.received()) {
+        if (entry.process?.pid) {
+          pids.add(entry.process.pid as number);
+        }
+        if (entry.event === "child" && entry.pid) {
+          pids.add(entry.pid as number);
+        }
       }
     }
-  }
-  for (const pid of pids) {
-    if (await isAlive(pid)) {
-      await kill(pid);
+    for (const pid of pids) {
+      if (await isAlive(pid)) {
+        await kill(pid);
+      }
     }
+  } finally {
+    setMcpAgentDeps(null);
   }
 });
 
@@ -208,23 +217,27 @@ export function use(profile: AgentProfile): void {
 export async function reset(): Promise<void> {
   await plugin().chat.shutdown();
   const mcp = plugin().mcp;
-  if (Zotero.Prefs.get(MCP_ENABLED_PREF, true) !== false) {
-    Zotero.Prefs.set(MCP_ENABLED_PREF, false, true);
+  try {
+    if (Zotero.Prefs.get(MCP_ENABLED_PREF, true) !== false) {
+      Zotero.Prefs.set(MCP_ENABLED_PREF, false, true);
+    }
+    await Zotero.Promise.delay(0);
+    await until(() => {
+      const state = mcp.getState();
+      return (
+        !state.server.running &&
+        state.server.error === null &&
+        !state.syncing &&
+        Object.values(state.agents).every((agent) => !agent.busy)
+      );
+    });
+  } finally {
+    Zotero.Prefs.set(MCP_SYNCED_AGENTS_PREF, "", true);
+    Zotero.Prefs.set(MCP_PORT_PREF, DEFAULT_MCP_PORT, true);
+    setMcpAgentDeps(null);
+    saveProfiles([]);
+    setDefaultProfileId("");
   }
-  await until(() => {
-    const state = mcp.getState();
-    return (
-      !state.server.running &&
-      state.server.error === null &&
-      !state.syncing &&
-      Object.values(state.agents).every((agent) => !agent.busy)
-    );
-  });
-  Zotero.Prefs.set(MCP_SYNCED_AGENTS_PREF, "", true);
-  Zotero.Prefs.set(MCP_PORT_PREF, DEFAULT_MCP_PORT, true);
-  setMcpAgentDeps(null);
-  saveProfiles([]);
-  setDefaultProfileId("");
 }
 
 /** Polls `condition`, which may return anything truthy, such as a found element. */

@@ -8,6 +8,7 @@ import {
   callStandaloneTool,
   listStandaloneTools,
 } from "../context/standalone-tools";
+import { toolError } from "../context/paper-tools";
 import { logError, logWarn } from "../utils/log";
 import {
   detectMcpAgents,
@@ -115,11 +116,12 @@ export function createStandaloneMcpService(): StandaloneMcpService {
   const errors = new Map<McpAgentId, McpAgentError>();
   let server: McpHttpServer | null = null;
   let serverError: McpServerState["error"] = null;
+  let serverGeneration = 0;
+  let monitorTimer: ReturnType<typeof setTimeout> | undefined;
   let enabled = false;
   let port = DEFAULT_MCP_PORT;
   let started = false;
   let disposed = false;
-  let monitoring = false;
   let syncing = false;
   let adjustingPref = false;
   let observers: symbol[] = [];
@@ -154,10 +156,67 @@ export function createStandaloneMcpService(): StandaloneMcpService {
   }
 
   function enqueue(task: () => Promise<void>): Promise<void> {
-    queue = queue.then(task).catch((error) => {
-      logError("MCP server operation failed", error);
-    });
+    queue = queue
+      .then(async () => {
+        if (disposed) return;
+        await task();
+      })
+      .catch((error) => {
+        logError("MCP server operation failed", error);
+      });
     return queue;
+  }
+
+  function stopMonitor() {
+    if (monitorTimer !== undefined) {
+      clearTimeout(monitorTimer);
+      monitorTimer = undefined;
+    }
+  }
+
+  function monitorServer(instance: McpHttpServer) {
+    stopMonitor();
+    const check = async () => {
+      monitorTimer = undefined;
+      if (disposed || server !== instance) return;
+      if (!instance.isStopped()) {
+        monitorTimer = setTimeout(() => void check(), 250);
+        return;
+      }
+      await enqueue(async () => {
+        if (disposed || server !== instance) return;
+        stopListening("stopped");
+      });
+    };
+    monitorTimer = setTimeout(() => void check(), 250);
+  }
+
+  function startListening(instance: McpHttpServer) {
+    server = instance;
+    serverError = null;
+    serverGeneration += 1;
+    emit();
+    monitorServer(instance);
+  }
+
+  function stopListening(error: McpServerState["error"] = null) {
+    stopMonitor();
+    const current = server;
+    server = null;
+    serverError = error;
+    serverGeneration += 1;
+    emit();
+    if (current) {
+      try {
+        void current
+          .close()
+          .catch((cause) =>
+            logWarn("Could not stop the standalone MCP server", cause),
+          );
+      } catch (cause) {
+        logWarn("Could not stop the standalone MCP server", cause);
+      }
+    }
   }
 
   function answer(message: {
@@ -183,7 +242,12 @@ export function createStandaloneMcpService(): StandaloneMcpService {
         return callStandaloneTool(
           message.params?.name,
           message.params?.arguments,
-        ).then((result) => ({ result }));
+        )
+          .catch((error) => {
+            logWarn("Standalone MCP tool failed", error);
+            return toolError("The Zotero tool could not complete.");
+          })
+          .then((result) => ({ result }));
       default:
         return {
           error: { code: -32601, message: "Method not found." },
@@ -195,11 +259,9 @@ export function createStandaloneMcpService(): StandaloneMcpService {
     if (!isValidMcpPort(boundPort)) return null;
     try {
       return startMcpHttpServer({
-        name: MCP_SERVER_NAME,
         port: boundPort,
         standalone: true,
         token: null,
-        instructions: STANDALONE_INSTRUCTIONS,
         answer: async (message) => answer(message),
       });
     } catch {
@@ -211,6 +273,8 @@ export function createStandaloneMcpService(): StandaloneMcpService {
     id: McpAgentId,
     action: "register" | "remove",
   ): Promise<void> {
+    if (disposed) return;
+    const generation = serverGeneration;
     busy.add(id);
     errors.delete(id);
     emit();
@@ -219,9 +283,26 @@ export function createStandaloneMcpService(): StandaloneMcpService {
         action === "register"
           ? await registerMcpAgent(id, server?.url ?? "")
           : await removeMcpAgent(id);
-      if (result.ok) {
+      if (
+        action === "register" &&
+        (disposed || generation !== serverGeneration || !server)
+      ) {
+        const removed = await removeMcpAgent(id);
+        if (!removed.ok && removed.error !== "not-found") {
+          errors.set(id, removed.error);
+          logWarn(
+            `Could not remove stale MCP server from ${id}`,
+            removed.detail,
+          );
+        }
+        return;
+      }
+      if (
+        result.ok ||
+        (action === "remove" && !result.ok && result.error === "not-found")
+      ) {
         errors.delete(id);
-      } else {
+      } else if (!result.ok) {
         errors.set(id, result.error);
         logWarn(`Could not ${action} MCP server for ${id}`, result.detail);
       }
@@ -235,6 +316,8 @@ export function createStandaloneMcpService(): StandaloneMcpService {
   }
 
   async function syncAfterStart() {
+    if (disposed || !server) return;
+    const generation = serverGeneration;
     syncing = true;
     emit();
     try {
@@ -242,6 +325,7 @@ export function createStandaloneMcpService(): StandaloneMcpService {
       let selected = synced.agents;
       if (!synced.initialized) {
         const detected = await detectMcpAgents();
+        if (disposed || generation !== serverGeneration || !server) return;
         selected = detected
           .filter((agent) => agent.executable !== null)
           .map((agent) => agent.id)
@@ -250,7 +334,7 @@ export function createStandaloneMcpService(): StandaloneMcpService {
         emit();
       }
       const url = server?.url;
-      if (!url) return;
+      if (!url || disposed || generation !== serverGeneration) return;
       await Promise.all(selected.map((id) => performAgent(id, "register")));
     } finally {
       syncing = false;
@@ -259,30 +343,24 @@ export function createStandaloneMcpService(): StandaloneMcpService {
   }
 
   async function enableByUser() {
-    if (server) return;
+    if (disposed || server) return;
     const next = createServer(port);
     if (!next) {
       serverError = "port-unavailable";
       emit();
       return;
     }
-    server = next;
-    serverError = null;
-    emit();
+    startListening(next);
     await syncAfterStart();
   }
 
-  async function disableByUser() {
-    const current = server;
-    server = null;
-    serverError = null;
-    emit();
-    if (current)
-      void current
-        .close()
-        .catch((error) =>
-          logWarn("Could not stop the standalone MCP server", error),
-        );
+  async function disableByUser(removeAgents: boolean) {
+    if (server) stopListening();
+    else {
+      serverError = null;
+      emit();
+    }
+    if (!removeAgents) return;
     const synced = readSyncedAgents();
     if (synced.initialized) {
       await Promise.all(synced.agents.map((id) => performAgent(id, "remove")));
@@ -290,6 +368,7 @@ export function createStandaloneMcpService(): StandaloneMcpService {
   }
 
   async function changePort(newPort: number) {
+    if (disposed) return;
     if (!isValidMcpPort(newPort)) {
       serverError = "port-unavailable";
       emit();
@@ -311,57 +390,46 @@ export function createStandaloneMcpService(): StandaloneMcpService {
       emit();
       return;
     }
-    server = next;
-    serverError = null;
-    emit();
+    startListening(next);
     if (previous) {
-      void previous
-        .close()
-        .catch((error) =>
-          logWarn("Could not stop the previous standalone MCP server", error),
-        );
+      try {
+        void previous
+          .close()
+          .catch((cause) =>
+            logWarn("Could not stop the previous standalone MCP server", cause),
+          );
+      } catch (cause) {
+        logWarn("Could not stop the previous standalone MCP server", cause);
+      }
     }
     await syncAfterStart();
   }
 
   async function reconcile() {
+    if (disposed) return;
     const nextEnabled = readEnabled();
     const nextPort = readPort();
-    const enabledChanged = nextEnabled !== enabled;
+    const wasEnabled = enabled;
     const portChanged = nextPort !== port;
     enabled = nextEnabled;
     port = nextPort;
-    if (enabledChanged) {
-      if (enabled) await enableByUser();
-      else await disableByUser();
+    if (!nextEnabled) {
+      await disableByUser(wasEnabled || Boolean(server));
       return;
     }
-    if (portChanged && enabled) await changePort(port);
+    if (!server) {
+      await enableByUser();
+      return;
+    }
+    if (portChanged) await changePort(nextPort);
   }
 
   function onPrefsChanged() {
     if (adjustingPref || disposed) return;
-    void enqueue(reconcile);
-  }
-
-  async function monitor() {
-    while (monitoring) {
-      await Zotero.Promise.delay(250);
-      if (!monitoring) return;
-      const current = server;
-      if (!current || !current.isStopped()) continue;
-      await enqueue(async () => {
-        if (server !== current) return;
-        server = null;
-        serverError = "stopped";
-        emit();
-        try {
-          await current.close();
-        } catch (error) {
-          logWarn("Could not clean up the stopped MCP server", error);
-        }
-      });
+    if (!readEnabled()) {
+      stopListening();
     }
+    void enqueue(reconcile);
   }
 
   return {
@@ -382,8 +450,6 @@ export function createStandaloneMcpService(): StandaloneMcpService {
         Zotero.Prefs.registerObserver(MCP_ENABLED_PREF, onPrefsChanged, true),
         Zotero.Prefs.registerObserver(MCP_PORT_PREF, onPrefsChanged, true),
       ];
-      monitoring = true;
-      void monitor();
       if (!enabled) return;
       const next = createServer(port);
       if (!next) {
@@ -391,59 +457,42 @@ export function createStandaloneMcpService(): StandaloneMcpService {
         emit();
         return;
       }
-      server = next;
-      serverError = null;
-      emit();
+      startListening(next);
       if (resumeMcpAgents) await syncAfterStart();
     },
     async shutdown(removeRegistrations: boolean) {
+      if (disposed) return;
       disposed = true;
-      monitoring = false;
       for (const observer of observers)
         Zotero.Prefs.unregisterObserver(observer);
       observers = [];
-      const current = server;
-      server = null;
-      if (current) {
-        try {
-          void current
-            .close()
-            .catch((error) =>
-              logWarn("Could not stop the standalone MCP server", error),
-            );
-        } catch (error) {
-          logWarn("Could not stop the standalone MCP server", error);
-        }
-      }
+      stopListening();
       if (!removeRegistrations) {
-        emit();
         return;
       }
+      const deadline = Date.now() + MCP_CLEANUP_BUDGET_MS;
+      const remaining = () => Math.max(0, deadline - Date.now());
+      await Promise.race([queue, Zotero.Promise.delay(remaining())]);
+      const left = remaining();
+      if (left <= 0) return;
       const synced = readSyncedAgents();
-      if (!synced.initialized || !synced.agents.length) {
-        emit();
-        return;
-      }
+      if (!synced.initialized || !synced.agents.length) return;
       const cleanup = Promise.all(
         synced.agents.map(async (id) => {
           try {
             const result = await removeMcpAgent(id);
-            if (!result.ok)
+            if (!result.ok && result.error !== "not-found")
               logWarn(`Could not remove MCP server from ${id}`, result.detail);
           } catch (error) {
             logWarn(`Could not remove MCP server from ${id}`, error);
           }
         }),
       );
-      await Promise.race([
-        cleanup,
-        Zotero.Promise.delay(MCP_CLEANUP_BUDGET_MS),
-      ]);
-      emit();
+      await Promise.race([cleanup, Zotero.Promise.delay(left)]);
     },
     toggleAgent(id: McpAgentId, nextEnabled: boolean) {
       return enqueue(async () => {
-        if (!server) return;
+        if (disposed || !server) return;
         const synced = readSyncedAgents();
         const selected = new Set(synced.agents);
         if (nextEnabled) selected.add(id);
@@ -456,12 +505,10 @@ export function createStandaloneMcpService(): StandaloneMcpService {
     },
     retryAgent(id: McpAgentId) {
       return enqueue(async () => {
-        if (!server && readSyncedAgents().agents.includes(id)) return;
+        if (disposed) return;
         const synced = readSyncedAgents();
-        await performAgent(
-          id,
-          synced.agents.includes(id) ? "register" : "remove",
-        );
+        const selected = synced.agents.includes(id);
+        await performAgent(id, selected && server ? "register" : "remove");
       });
     },
   };

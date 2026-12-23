@@ -1,7 +1,6 @@
 import { runCommand, subprocess } from "../src/acp/subprocess";
 import {
   MCP_AGENTS,
-  MCP_AGENT_IDS,
   type McpAgentDeps,
   type McpAgentId,
 } from "../src/mcp/agents";
@@ -174,11 +173,13 @@ export async function makeFakeAgents({
   fail = [],
   sleep = [],
   timeoutMs,
+  sleepSeconds = 5,
 }: {
   missing?: McpAgentId[];
   fail?: McpAgentId[];
   sleep?: McpAgentId[];
   timeoutMs?: number;
+  sleepSeconds?: number;
 } = {}): Promise<FakeAgents> {
   const root = await IOUtils.createUniqueDirectory(
     PathUtils.profileDir,
@@ -205,7 +206,7 @@ if [ -f "$MCP_FAKE_FAIL_DIR/${agent.cli}.fail" ]; then
   exit 2
 fi
 if [ -f "$MCP_FAKE_FAIL_DIR/${agent.cli}.sleep" ]; then
-  exec /bin/sleep 5
+  exec /bin/sleep ${sleepSeconds}
 fi
 exit 0
 `,
@@ -297,8 +298,4 @@ export async function writeOpenCodeConfig(
   );
   await IOUtils.writeUTF8(path, content);
   return path;
-}
-
-export function fakeIds(): readonly McpAgentId[] {
-  return MCP_AGENT_IDS;
 }

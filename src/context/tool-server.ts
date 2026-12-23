@@ -71,7 +71,6 @@ export function startPaperTools(
   ).join("");
   const authorization = `Bearer ${token}`;
   const http = startMcpHttpServer({
-    name: "zotero-sapientia",
     port: -1,
     standalone: false,
     token,

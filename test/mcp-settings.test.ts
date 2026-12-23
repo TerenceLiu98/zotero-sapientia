@@ -6,7 +6,7 @@ import {
   MCP_SYNCED_AGENTS_PREF,
 } from "../src/mcp/standalone";
 import { getString } from "../src/utils/locale";
-import { freePort, makeFakeAgents } from "./mcp-support";
+import { freePort, makeFakeAgents, writeOpenCodeConfig } from "./mcp-support";
 import { PREFS_PANE_ID, plugin, reset, until } from "./helpers";
 
 function press(window: Window, target: Element, key: string) {
@@ -176,5 +176,34 @@ describe("the MCP Server settings", function () {
       assert.isTrue(agent(id).disabled, id);
     }
     assert.equal(Zotero.Prefs.get(MCP_ENABLED_PREF, true), false);
+  });
+
+  it("hides retry when OpenCode needs manual removal", async function () {
+    await openPane();
+    const fake = await makeFakeAgents();
+    setMcpAgentDeps(fake.deps);
+    await writeOpenCodeConfig(
+      fake,
+      `{
+  // keep this comment
+  "mcp": { "servers": { "zotero-sapientia-local": {} } }
+}
+`,
+    );
+    Zotero.Prefs.set(MCP_SYNCED_AGENTS_PREF, '["opencode"]', true);
+    const serverPort = await freePort();
+    Zotero.Prefs.set(MCP_PORT_PREF, serverPort, true);
+    await enableServer(true);
+    await until(() => !agent("opencode").disabled);
+    const toggle = agent("opencode");
+    toggle.checked = false;
+    toggle.dispatchEvent(new window.Event("change", { bubbles: true }));
+    await until(() => !agentError("opencode").hidden);
+    assert.equal(
+      agentError("opencode").textContent,
+      getString("prefs-mcp-agent-manual"),
+    );
+    assert.isTrue(retry("opencode").hidden);
+    await enableServer(false);
   });
 });

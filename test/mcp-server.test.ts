@@ -16,6 +16,7 @@ import {
   rawHttpRequest,
   freePort,
 } from "./mcp-support";
+import { LIBRARY_BUTTON_ID } from "../src/modules/library-window";
 import {
   makeAgent,
   makePaper,
@@ -93,6 +94,34 @@ function value(result: {
   assert.isNotTrue(result.isError, result.content[0]?.text);
   return JSON.parse(result.content[0].text);
 }
+
+async function openHangingConnection(port: number) {
+  const { Subprocess } = ChromeUtils.importESModule(
+    "resource://gre/modules/Subprocess.sys.mjs",
+  );
+  const proc = await Subprocess.call({
+    command: Services.env.get("SAPIENTIA_TEST_NODE") || "node",
+    arguments: [
+      "-e",
+      `const net = require("node:net");
+const socket = net.connect(${port}, "127.0.0.1", () => {
+  socket.write("POST /mcp HTTP/1.1\\r\\nHost: 127.0.0.1:${port}\\r\\nContent-Length: 100\\r\\n\\r\\n{");
+  process.stdout.write("open\\n");
+});
+setTimeout(() => socket.destroy(), 10000);`,
+    ],
+    stderr: "ignore",
+  });
+  const ready = await proc.stdout.readString();
+  assert.include(ready, "open");
+  return proc;
+}
+
+const libraryWindow = () =>
+  Array.from(Services.wm.getEnumerator("")).find(
+    (window) =>
+      window.document.documentElement?.id === "sapientia-library-agent",
+  ) as Window | undefined;
 
 function setSelection(reader: _ZoteroTypes.ReaderInstance, text: string) {
   const state = reader._internalReader._state as unknown as {
@@ -219,6 +248,9 @@ describe("standalone MCP server", function () {
       "example.test",
       `127.0.0.1:${otherPort}`,
       `localhost:${otherPort}`,
+      `LOCALHOST:${port}`,
+      `localhost.:${port}`,
+      `[::1]:${port}`,
     ]) {
       const response = await rawHttpRequest(
         port,
@@ -399,7 +431,11 @@ describe("standalone MCP server", function () {
     for (const tool of listed) {
       assert.isTrue(tool.annotations.readOnlyHint, tool.name);
       assert.isFalse(tool.annotations.openWorldHint, tool.name);
-      assert.notInclude(tool.inputSchema.required ?? [], "turnId", tool.name);
+      assert.notProperty(
+        tool.inputSchema.properties ?? {},
+        "turnId",
+        tool.name,
+      );
     }
     const noActive = {
       activePaper: () => undefined,
@@ -412,6 +448,9 @@ describe("standalone MCP server", function () {
     );
     assert.isTrue(
       failed(await callStandaloneTool("read_paper_metadata", {}, noActive)),
+    );
+    assert.isTrue(
+      failed(await toolCall(port, "get_active_paper", { extra: true })),
     );
   });
 
@@ -561,6 +600,29 @@ describe("standalone MCP server", function () {
       (await toolCall(port, "read_wiki", { pageKey: "MISSING1" })).isError,
     );
 
+    const originalMainWindow = Zotero.getMainWindow;
+    try {
+      Zotero.getMainWindow = (() =>
+        undefined) as unknown as typeof Zotero.getMainWindow;
+      const response = await rawHttpRequest(
+        port,
+        postRequest({
+          port,
+          body: jsonRpcRequest("tools/call", {
+            name: "read_wiki",
+            arguments: {},
+          }),
+          origin: null,
+        }),
+      );
+      assert.equal(response.status, 200);
+      const message = parseRpc(response);
+      assert.isTrue(message.result.isError);
+      assert.notInclude(response.body, "TypeError");
+    } finally {
+      Zotero.getMainWindow = originalMainWindow;
+    }
+
     const win = mainWindow();
     await Zotero.Reader.open(pdf.id);
     const reader = Zotero.Reader.getByTabID(win.Zotero_Tabs.selectedID)!;
@@ -588,6 +650,148 @@ describe("standalone MCP server", function () {
     } finally {
       win.Zotero_Tabs.close(reader.tabID);
     }
+  });
+
+  it("reads standalone PDFs in My Library and rejects group, trashed and mismatched targets", async function () {
+    const port = await freePort();
+    await enableStandalone(port);
+    const dir = await IOUtils.createUniqueDirectory(
+      PathUtils.profileDir,
+      "sapientia test mcp standalone",
+    );
+    const marker = `mcp-standalone-${Date.now()}`;
+    const source = await makePaper(dir, `Source ${marker}`, marker);
+    const sourcePath = await source.getFilePathAsync();
+    if (typeof sourcePath !== "string") throw new Error("No source PDF path");
+    const pdfPath = PathUtils.join(dir, "standalone.pdf");
+    await IOUtils.copy(sourcePath, pdfPath);
+    const standalonePdf = await Zotero.Attachments.importFromFile({
+      file: pdfPath,
+    });
+    await Zotero.Reader.open(standalonePdf.id);
+    const win = mainWindow();
+    const reader = Zotero.Reader.getByTabID(win.Zotero_Tabs.selectedID)!;
+    await until(() => !!reader._internalReader?._state);
+    try {
+      const active = value(await toolCall(port, "get_active_paper"));
+      assert.equal(active.itemID, standalonePdf.id);
+      assert.equal(active.itemKey, standalonePdf.key);
+      const page = value(await toolCall(port, "read_paper_pdf", { page: 1 }));
+      assert.equal(page.pages[0].text, `${marker} page one`);
+      assert.equal(
+        value(
+          await toolCall(port, "read_paper_pdf", {
+            itemID: standalonePdf.id,
+            page: 1,
+          }),
+        ).pages[0].text,
+        `${marker} page one`,
+      );
+    } finally {
+      win.Zotero_Tabs.close(reader.tabID);
+    }
+
+    const group = new Zotero.Group({
+      groupID: 300015,
+      name: "MCP standalone group",
+      description: "Verifies external tool boundaries.",
+      version: 1,
+    });
+    group.editable = true;
+    group.filesEditable = true;
+    await group.saveTx();
+    const groupPdfPath = PathUtils.join(dir, "group-standalone.pdf");
+    await IOUtils.copy(pdfPath, groupPdfPath);
+    const groupPdf = await Zotero.Attachments.importFromFile({
+      file: groupPdfPath,
+      libraryID: group.libraryID,
+    });
+    assert.equal(groupPdf.libraryID, group.libraryID);
+    await Zotero.Reader.open(groupPdf.id);
+    const groupReader = Zotero.Reader.getByTabID(win.Zotero_Tabs.selectedID)!;
+    await until(() => !!groupReader._internalReader?._state);
+    try {
+      assert.isTrue((await toolCall(port, "get_active_paper")).isError);
+      assert.isTrue(
+        (
+          await toolCall(port, "read_paper_pdf", {
+            itemID: groupPdf.id,
+            page: 1,
+          })
+        ).isError,
+      );
+      assert.isTrue(
+        (
+          await toolCall(port, "read_paper_metadata", {
+            itemID: groupPdf.id,
+          })
+        ).isError,
+      );
+    } finally {
+      win.Zotero_Tabs.close(groupReader.tabID);
+    }
+
+    const groupItem = new Zotero.Item("journalArticle");
+    groupItem.libraryID = group.libraryID;
+    groupItem.setField("title", `Group paper ${marker}`);
+    await groupItem.saveTx();
+    const groupCollection = new Zotero.Collection({
+      name: `Group collection ${marker}`,
+      libraryID: group.libraryID,
+    });
+    await groupCollection.saveTx();
+    const trashed = await makePaper(
+      dir,
+      `Trashed ${marker}`,
+      `${marker}-trash`,
+    );
+    const trashedItem = trashed.parentItem!;
+    trashedItem.deleted = true;
+    await trashedItem.saveTx();
+    const other = await makePaper(dir, `Other ${marker}`, `${marker}-other`);
+    const otherPdf = other;
+    const paper = source.parentItem!;
+
+    assert.isTrue(
+      (await toolCall(port, "read_paper_metadata", { itemID: groupItem.id }))
+        .isError,
+    );
+    assert.isTrue(
+      (
+        await toolCall(port, "search_library", {
+          collectionKey: groupCollection.key,
+        })
+      ).isError,
+    );
+    const collections = value(
+      await toolCall(port, "list_library_collections", { name: marker }),
+    );
+    assert.isEmpty(
+      collections.collections.filter(
+        ({ collectionKey }: { collectionKey: string }) =>
+          collectionKey === groupCollection.key,
+      ),
+    );
+    assert.isTrue(
+      (await toolCall(port, "read_paper_metadata", { itemID: trashedItem.id }))
+        .isError,
+    );
+    assert.isTrue(
+      (
+        await toolCall(port, "read_paper_annotations", {
+          itemID: paper.id,
+          attachmentID: otherPdf.id,
+        })
+      ).isError,
+    );
+    assert.isTrue(
+      (
+        await toolCall(port, "read_paper_metadata", {
+          itemID: paper.id,
+          itemKey: otherPdf.parentItem!.key,
+        })
+      ).isError,
+    );
   });
 
   it("runs alongside the built-in ACP server and hands over ports safely", async function () {
@@ -621,13 +825,25 @@ describe("standalone MCP server", function () {
       await acp.close();
     }
 
-    const nextPort = await freePort();
-    Zotero.Prefs.set(MCP_PORT_PREF, nextPort, true);
-    await until(() => {
-      const server = plugin().mcp.getState().server;
-      return server.running && server.port === nextPort;
-    });
-    assert.equal((await rpc(nextPort, "ping")).result !== undefined, true);
+    const hanging = await openHangingConnection(port);
+    try {
+      const nextPort = await freePort();
+      const started = Date.now();
+      Zotero.Prefs.set(MCP_PORT_PREF, nextPort, true);
+      await until(
+        () => {
+          const server = plugin().mcp.getState().server;
+          return server.running && server.port === nextPort;
+        },
+        { timeout: 3000 },
+      );
+      assert.isBelow(Date.now() - started, 3000);
+      assert.equal((await rpc(nextPort, "ping")).result !== undefined, true);
+    } finally {
+      await hanging.kill(0).catch(() => {});
+    }
+    const nextPort = Number(Zotero.Prefs.get(MCP_PORT_PREF, true));
+    assert.notEqual(nextPort, port);
     let oldReachable = true;
     try {
       await rawHttpRequest(port, postRequest({ port }));
@@ -656,6 +872,46 @@ describe("standalone MCP server", function () {
       await new Promise<void>((resolve) => blocker.stop(resolve));
     }
     await disableStandalone();
+  });
+
+  it("guides Library Agent prompts when the standalone server is running", async function () {
+    const port = await freePort();
+    await enableStandalone(port);
+    const agent = await makeAgent("mcp library prompt");
+    use(agent.profile(["--capabilities", '{"mcpCapabilities":{"http":true}}']));
+    const host = mainWindow();
+    host.document
+      .getElementById(LIBRARY_BUTTON_ID)!
+      .dispatchEvent(new host.Event("command"));
+    await until(() =>
+      libraryWindow()?.document.querySelector(".sap-chat-input"),
+    );
+    const win = libraryWindow()!;
+    try {
+      const input =
+        win.document.querySelector<HTMLTextAreaElement>(".sap-chat-input")!;
+      input.value = "echo:library local";
+      input.dispatchEvent(new win.Event("input"));
+      const submit =
+        win.document.querySelector<HTMLButtonElement>(".sap-composer-send")!;
+      await until(() => submit.dataset.mode === "send" && !submit.disabled);
+      submit.click();
+      await until(async () =>
+        (await agent.received()).some(
+          ({ method }) => method === "session/prompt",
+        ),
+      );
+      const prompts = (await agent.received())
+        .filter(({ method }) => method === "session/prompt")
+        .map(({ params }) => params.prompt);
+      assert.include(
+        JSON.stringify(prompts.at(-1)),
+        "Ignore the zotero-sapientia-local server",
+      );
+    } finally {
+      win.close();
+      await until(() => !libraryWindow());
+    }
   });
 
   it("stops showing running when the platform stops the server, and can restart", async function () {

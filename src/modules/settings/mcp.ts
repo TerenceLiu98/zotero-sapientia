@@ -134,7 +134,8 @@ export function createMcpSettings(
       row.error.textContent = agent.error
         ? getString(ERROR_TEXT[agent.error])
         : "";
-      row.retry.hidden = agent.error === null || agent.busy;
+      row.retry.hidden =
+        agent.error === null || agent.error === "manual" || agent.busy;
       row.retry.disabled = agent.busy;
     }
   }

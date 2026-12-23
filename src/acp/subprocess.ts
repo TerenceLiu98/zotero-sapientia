@@ -56,6 +56,8 @@ export interface CommandResult {
   timedOut: boolean;
 }
 
+const DRAIN_TIMEOUT_MS = 500;
+
 /** Runs a command to completion, killing it if it exceeds timeoutMs. */
 export async function runCommand({
   command,
@@ -74,46 +76,56 @@ export async function runCommand({
     environment: env,
     stderr: "pipe",
   });
-  const readAll = async (pipe: GeckoPipeReader) => {
-    let output = "";
+  try {
+    await proc.stdin.close();
+  } catch {
+    // The command may already have closed stdin.
+  }
+  let stdout = "";
+  let stderr = "";
+  const consume = async (
+    pipe: GeckoPipeReader,
+    append: (chunk: string) => void,
+  ) => {
     try {
-      for (let chunk; (chunk = await pipe.readString());) output += chunk;
+      for (let chunk; (chunk = await pipe.readString());) append(chunk);
     } catch {
       // A killed process closes its pipes.
     }
-    return output;
   };
-  const stdout = readAll(proc.stdout);
-  const stderr = readAll(proc.stderr);
-  let finished = false;
-  const completion = Promise.all([stdout, stderr, proc.wait()]).then(
-    ([out, err, exit]) => {
-      finished = true;
-      return {
-        exitCode: exit.exitCode,
-        stdout: out,
-        stderr: err,
-        timedOut: false,
-      };
-    },
+  const outDone = consume(proc.stdout, (chunk) => {
+    stdout += chunk;
+  });
+  const errDone = consume(proc.stderr, (chunk) => {
+    stderr += chunk;
+  });
+  const exitPromise = proc.wait().then(
+    (exit) => exit,
+    () => ({ exitCode: -1 }),
   );
-  const timeout = Zotero.Promise.delay(timeoutMs).then(async () => {
-    if (finished) return null;
+  const exited = await Promise.race([
+    exitPromise,
+    Zotero.Promise.delay(timeoutMs).then(() => null),
+  ]);
+  const timedOut = exited === null;
+  if (timedOut) {
     try {
       await proc.kill(0);
     } catch {
       // The process may have exited just as the timeout fired.
     }
-    try {
-      await proc.wait();
-    } catch {
-      // Ignore a process that already exited.
-    }
-    const [out, err] = await Promise.all([stdout, stderr]);
-    return { exitCode: -1, stdout: out, stderr: err, timedOut: true };
-  });
-  const result = await Promise.race([completion, timeout]);
-  return result ?? completion;
+    await Promise.race([exitPromise, Zotero.Promise.delay(DRAIN_TIMEOUT_MS)]);
+  }
+  await Promise.race([
+    Promise.allSettled([outDone, errDone]),
+    Zotero.Promise.delay(DRAIN_TIMEOUT_MS),
+  ]);
+  return {
+    exitCode: timedOut ? -1 : exited.exitCode,
+    stdout,
+    stderr,
+    timedOut,
+  };
 }
 
 /** Runs a short helper to completion and returns what it wrote to stdout. */

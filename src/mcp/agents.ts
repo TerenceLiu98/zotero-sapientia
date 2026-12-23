@@ -1,6 +1,5 @@
-import { runCommand } from "../acp/subprocess";
+import { runCommand, subprocess } from "../acp/subprocess";
 import { baseEnvironment, withLocalPaths } from "../agents/launch";
-import { subprocess } from "../acp/subprocess";
 
 export const MCP_SERVER_NAME = "zotero-sapientia-local";
 export const AGENT_COMMAND_TIMEOUT_MS = 10_000;
@@ -54,19 +53,19 @@ export type McpAgentActionResult =
 // The plugin script and test scripts are separate bundles, so the injection
 // slot lives on the shared Zotero global rather than a module variable.
 const DEPS_PROPERTY = "_sapientiaMcpAgentDeps";
-function depsSlot(): Record<string, McpAgentDeps | null | undefined> {
-  return Zotero as unknown as Record<string, McpAgentDeps | null | undefined>;
+function depsSlot(): Record<string, McpAgentDeps | null> {
+  return Zotero as unknown as Record<string, McpAgentDeps | null>;
 }
 
 /** Installs the registration environment. Tests inject fakes; production uses the system one. */
 export function setMcpAgentDeps(deps: McpAgentDeps | null): void {
-  const slot = depsSlot();
-  if (deps) slot[DEPS_PROPERTY] = deps;
-  else delete slot[DEPS_PROPERTY];
+  depsSlot()[DEPS_PROPERTY] = deps;
 }
 
 export function getMcpAgentDeps(): McpAgentDeps | null {
-  return depsSlot()[DEPS_PROPERTY] ?? null;
+  const slot = depsSlot();
+  if (!(DEPS_PROPERTY in slot)) slot[DEPS_PROPERTY] = null;
+  return slot[DEPS_PROPERTY];
 }
 
 /** The production dependencies; never installed while running the test suite. */
@@ -211,6 +210,7 @@ async function removeOpenCodeEntry(
     await IOUtils.writeUTF8(
       file.path,
       JSON.stringify(data, null, 2) + trailing,
+      { tmpPath: `${file.path}.tmp` },
     );
   }
   return { ok: true };
