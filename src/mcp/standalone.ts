@@ -430,7 +430,7 @@ export function createStandaloneMcpService(): StandaloneMcpService {
   function onPrefsChanged() {
     if (adjustingPref || disposed) return;
     if (!readEnabled()) {
-      invalidatedGeneration = serverGeneration;
+      if (server) invalidatedGeneration = serverGeneration;
       stopListening();
     }
     void enqueue(reconcile);
@@ -462,7 +462,7 @@ export function createStandaloneMcpService(): StandaloneMcpService {
         return;
       }
       startListening(next);
-      if (resumeMcpAgents) await syncAfterStart();
+      if (resumeMcpAgents) await enqueue(syncAfterStart);
     },
     async shutdown(removeRegistrations: boolean) {
       if (disposed) return;
@@ -470,7 +470,7 @@ export function createStandaloneMcpService(): StandaloneMcpService {
       for (const observer of observers)
         Zotero.Prefs.unregisterObserver(observer);
       observers = [];
-      if (removeRegistrations) {
+      if (removeRegistrations && server) {
         invalidatedGeneration = serverGeneration;
       }
       stopListening();

@@ -695,6 +695,110 @@ describe("external MCP agent registration", function () {
     }
   });
 
+  it("keeps the invalidation recorded for an in-flight registration while off", async function () {
+    const fake = await makeFakeAgents({
+      sleep: ["claude"],
+      sleepSeconds: 1,
+      timeoutMs: 5000,
+    });
+    setMcpAgentDeps(fake.deps);
+    const port = await freePort();
+    const otherPort = await freePort();
+    Zotero.Prefs.set(MCP_SYNCED_AGENTS_PREF, '["claude"]', true);
+    Zotero.Prefs.set(MCP_PORT_PREF, port, true);
+    Zotero.Prefs.set(MCP_ENABLED_PREF, true, true);
+    try {
+      await until(
+        () =>
+          plugin().mcp.getState().server.running &&
+          plugin().mcp.getState().agents.claude.busy,
+      );
+      await until(async () =>
+        (await fake.lines()).some((line) => line.includes("claude mcp add")),
+      );
+      Zotero.Prefs.set(MCP_ENABLED_PREF, false, true);
+      Zotero.Prefs.set(MCP_PORT_PREF, otherPort, true);
+      await plugin().mcp.shutdown(false);
+      await fake.clearSleep("claude");
+      await until(() => !plugin().mcp.getState().agents.claude.busy);
+      const lines = await fake.lines();
+      const addIndex = lines.findIndex((line) =>
+        line.includes("claude mcp add"),
+      );
+      assert.isAtLeast(addIndex, 0);
+      assert.isTrue(
+        lines
+          .slice(addIndex + 1)
+          .some((line) => line.includes("claude mcp remove")),
+        lines.join("\n"),
+      );
+    } finally {
+      await fake.clearSleep("claude");
+      await reloadPlugin();
+      await reset();
+    }
+  });
+
+  it("serializes startup re-enable sync with switch toggles", async function () {
+    await plugin().mcp.shutdown(false);
+    const fake = await makeFakeAgents({
+      sleep: ["claude"],
+      sleepSeconds: 1,
+      timeoutMs: 5000,
+    });
+    setMcpAgentDeps(fake.deps);
+    const port = await freePort();
+    let service: ReturnType<typeof createStandaloneMcpService> | undefined;
+    try {
+      Zotero.Prefs.set(MCP_SYNCED_AGENTS_PREF, '["claude"]', true);
+      Zotero.Prefs.set(MCP_PORT_PREF, port, true);
+      Zotero.Prefs.set(MCP_ENABLED_PREF, true, true);
+      service = createStandaloneMcpService();
+      const starting = service.startup(true);
+      await until(
+        () =>
+          service!.getState().server.running &&
+          service!.getState().agents.claude.busy,
+      );
+      await until(async () =>
+        (await fake.lines()).some((line) => line.includes("claude mcp add")),
+      );
+      Zotero.Prefs.set(MCP_ENABLED_PREF, false, true);
+      Zotero.Prefs.set(MCP_ENABLED_PREF, true, true);
+      await fake.clearSleep("claude");
+      await starting;
+      await until(async () => {
+        const state = service!.getState();
+        if (state.syncing || Object.values(state.agents).some((a) => a.busy))
+          return false;
+        return (
+          (await fake.lines()).filter((line) =>
+            line.startsWith("claude mcp add"),
+          ).length >= 2
+        );
+      });
+      const claudeLines = (await fake.lines()).filter((line) =>
+        line.startsWith("claude "),
+      );
+      assert.isAtLeast(
+        claudeLines.filter((line) => line.startsWith("claude mcp add")).length,
+        2,
+        claudeLines.join("\n"),
+      );
+      assert.isTrue(
+        claudeLines.at(-1)!.startsWith("claude mcp add"),
+        claudeLines.join("\n"),
+      );
+      assert.isNull(service.getState().agents.claude.error);
+    } finally {
+      await fake.clearSleep("claude");
+      await service?.shutdown(false);
+      Zotero.Prefs.set(MCP_ENABLED_PREF, false, true);
+      await reloadPlugin();
+      await reset();
+    }
+  });
+
   it("settles rapid consecutive switches to the final on state", async function () {
     const fake = await makeFakeAgents();
     setMcpAgentDeps(fake.deps);
