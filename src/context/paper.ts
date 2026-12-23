@@ -16,11 +16,16 @@ export interface PaperContext {
   itemID: number;
   itemKey: string;
   libraryID: number;
+  itemType: string;
   title: string;
   authors: string[];
   abstract: string;
   doi: string;
   year: string;
+  publicationTitle: string;
+  dateAdded: string;
+  dateModified: string;
+  url: string;
   attachment?: PaperAttachment;
   attachments?: PaperAttachment[];
 }
@@ -130,11 +135,16 @@ export function paperMetadata(item: Zotero.Item) {
   const year = item.getField("year");
   return {
     ...paperIdentity(item),
+    itemType: Zotero.ItemTypes.getName(item.itemTypeID),
     title: item.getDisplayTitle(),
     authors,
     abstract: item.getField("abstractNote"),
     doi: item.getField("DOI"),
     year: year === "0000" ? "" : year,
+    publicationTitle: item.getField("publicationTitle"),
+    dateAdded: Zotero.Date.sqlToISO8601(item.dateAdded),
+    dateModified: Zotero.Date.sqlToISO8601(item.dateModified),
+    url: item.getField("url"),
   };
 }
 

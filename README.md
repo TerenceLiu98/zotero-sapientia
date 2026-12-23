@@ -101,7 +101,7 @@ See [Zotero's PDF annotation export and import documentation](https://www.zotero
 
 Open **Library Agent** from the Zotero toolbar for cross-library research and housekeeping. Its conversation history and selected agent are independent of the paper sidebar.
 
-- **Cross-library search & reading**: With HTTP MCP support, the agent searches your personal library by title, author, DOI, year, tag, or collection, then reads the matched papers.
+- **Cross-library search & reading**: With HTTP MCP support, the agent searches your personal library by title, author, DOI, year, tag, collection, or added/modified date, or uses keyword and indexed PDF full-text queries, then sorts and paginates the matches to read them.
 - **Batch organization**: Create collections, update collection membership, propose tags, and fix bibliographic metadata backed by source evidence.
 - **Session continuity**: Zotero stores Library Agent conversations in your local profile. If an agent cannot reopen a previous ACP session after a restart, the next prompt automatically includes a recap of up to 12 turns (up to 48 KiB). To continue an interrupted job, send a new request.
 
