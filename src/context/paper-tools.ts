@@ -67,6 +67,21 @@ const pdfArgs = z.strictObject({
   startPage: page.optional(),
   endPage: page.optional(),
 });
+interface TargetArgs {
+  turnId?: string;
+  itemID?: number;
+  itemKey?: string;
+  libraryID?: number;
+}
+interface AttachmentArgs extends TargetArgs {
+  attachmentKey?: string;
+  attachmentID?: number;
+}
+interface PdfReadArgs extends AttachmentArgs {
+  page?: number;
+  startPage?: number;
+  endPage?: number;
+}
 export interface ToolTurn {
   paper?: PaperContext;
   tagItems?: readonly TagItem[];
@@ -144,12 +159,18 @@ const libraryReaders = {
   search_library: {
     description:
       "Search regular papers in the personal Zotero library. Combine title, author, DOI, year, tag, and collection filters. Use nextCursor with the same filters to continue.",
-    schema: librarySearchSchema,
+    schema: z.strictObject({
+      turnId: target.turnId,
+      ...librarySearchSchema.shape,
+    }),
   },
   list_library_collections: {
     description:
       "List collections in the personal Zotero library with optional name filtering. Use nextCursor to continue.",
-    schema: libraryCollectionsSchema,
+    schema: z.strictObject({
+      turnId: target.turnId,
+      ...libraryCollectionsSchema.shape,
+    }),
   },
 };
 
@@ -243,7 +264,7 @@ export function toolError(text: string) {
   return { isError: true, content: toolText(text) };
 }
 
-function toolResult(value: object) {
+export function toolResult(value: object) {
   return { content: toolText(JSON.stringify(value)) };
 }
 
@@ -254,7 +275,7 @@ function paperTags(item: Zotero.Item) {
   };
 }
 
-function currentItem(paper: TagItem, args: z.infer<typeof pdfArgs>) {
+function currentItem(paper: TagItem, args: TargetArgs) {
   if (
     (args.itemKey !== undefined && args.itemKey !== paper.itemKey) ||
     (args.itemID !== undefined && args.itemID !== paper.itemID) ||
@@ -271,10 +292,10 @@ function currentItem(paper: TagItem, args: z.infer<typeof pdfArgs>) {
     return item;
 }
 
-function currentAttachment(
+export function currentAttachment(
   item: Zotero.Item,
   paper: PaperContext | undefined,
-  args: z.infer<typeof pdfArgs>,
+  args: AttachmentArgs,
 ) {
   const { attachmentKey, attachmentID } = args;
   return paperAttachments(item).find((attachment) => {
@@ -292,7 +313,7 @@ function currentAttachment(
   });
 }
 
-function annotationPage(position: string): number | undefined {
+export function annotationPage(position: string): number | undefined {
   try {
     const index: unknown = JSON.parse(position)?.pageIndex;
     if (typeof index === "number" && Number.isSafeInteger(index) && index >= 0)
@@ -302,9 +323,9 @@ function annotationPage(position: string): number | undefined {
   }
 }
 
-async function readPdf(
+export async function readPdf(
   attachment: Zotero.Item,
-  args: z.infer<typeof pdfArgs>,
+  args: PdfReadArgs,
   authorized: () => boolean,
 ) {
   const range = args.startPage !== undefined || args.endPage !== undefined;
@@ -374,6 +395,91 @@ async function readPdf(
     extractedPages: pages.length,
     text: texts.join("\n\n"),
     pages,
+  };
+}
+
+export function readPaperNotesResult(item: Zotero.Item) {
+  return {
+    ...paperIdentity(item),
+    notes: Zotero.Items.get(item.getNotes())
+      .filter((note) => !note.deleted)
+      .map((note) => ({
+        itemKey: note.key,
+        html: note.getNote(),
+      })),
+  };
+}
+
+export function readPaperTagsResult(item: Zotero.Item) {
+  return paperTags(item);
+}
+
+export function readPaperSelectionResult(
+  item: Zotero.Item,
+  paper: PaperContext | undefined,
+  args: AttachmentArgs,
+  selection: SelectedText | undefined,
+  libraryMode: boolean,
+) {
+  const explicitAttachment =
+    args.attachmentKey !== undefined || args.attachmentID !== undefined;
+  const useActiveSelection = libraryMode && selection && !explicitAttachment;
+  const attachment = currentAttachment(
+    item,
+    paper,
+    useActiveSelection
+      ? { ...args, attachmentKey: selection.attachmentKey }
+      : args,
+  );
+  if (!attachment) {
+    if (libraryMode && !explicitAttachment)
+      return { ...paperIdentity(item), selection: null };
+    return;
+  }
+  const matches =
+    selection?.attachmentKey === attachment.key &&
+    selection.libraryID === attachment.libraryID;
+  return {
+    ...describeAttachment(attachment),
+    selection: matches
+      ? {
+          text: selection.text,
+          page:
+            selection.pageIndex === undefined
+              ? undefined
+              : selection.pageIndex + 1,
+          pageLabel: selection.pageLabel,
+          uri: selection.uri,
+        }
+      : null,
+  };
+}
+
+export function readPaperAnnotationsResult(
+  item: Zotero.Item,
+  paper: PaperContext | undefined,
+  args: AttachmentArgs,
+) {
+  const attachment = currentAttachment(item, paper, args);
+  if (!attachment) return;
+  const source = describeAttachment(attachment);
+  return {
+    ...source,
+    annotations: attachment
+      .getAnnotations()
+      .filter((annotation) => !annotation.deleted)
+      .map((annotation) => {
+        const page = annotationPage(annotation.annotationPosition);
+        return {
+          itemKey: annotation.key,
+          type: annotation.annotationType,
+          text: annotation.annotationText || undefined,
+          comment: annotation.annotationComment || undefined,
+          page,
+          pageLabel: annotation.annotationPageLabel || undefined,
+          uri: page === undefined ? source.uri : `${source.uri}?page=${page}`,
+        };
+      }),
   };
 }
 
@@ -538,7 +644,7 @@ export async function callPaperTool(
         name,
         input,
         active,
-        librarySearchSchema,
+        libraryReaders.search_library.schema,
         searchLibrary,
       );
     if (name === "list_library_collections")
@@ -546,7 +652,7 @@ export async function callPaperTool(
         name,
         input,
         active,
-        libraryCollectionsSchema,
+        libraryReaders.list_library_collections.schema,
         listLibraryCollections,
       );
   }
@@ -629,82 +735,31 @@ export async function callPaperTool(
       });
     }
     case "notes":
-      return toolResult({
-        ...paperIdentity(item),
-        notes: Zotero.Items.get(item.getNotes())
-          .filter((note) => !note.deleted)
-          .map((note) => ({
-            itemKey: note.key,
-            html: note.getNote(),
-          })),
-      });
+      return toolResult(readPaperNotesResult(item));
     case "tags":
-      return toolResult(paperTags(item));
+      return toolResult(readPaperTagsResult(item));
     default: {
       if (material === "selection") {
-        const selection = turn.readSelection?.();
-        const explicitAttachment =
-          ("attachmentKey" in args && args.attachmentKey !== undefined) ||
-          ("attachmentID" in args && args.attachmentID !== undefined);
-        const useActiveSelection =
-          options.library && selection && !explicitAttachment;
-        const attachment = currentAttachment(
+        const result = readPaperSelectionResult(
           item,
           paper,
-          useActiveSelection
-            ? { ...args, attachmentKey: selection.attachmentKey }
-            : args,
+          args,
+          turn.readSelection?.(),
+          !!options.library,
         );
-        if (!attachment) {
-          if (options.library && !explicitAttachment)
-            return toolResult({ ...paperIdentity(item), selection: null });
-          return toolError("No matching PDF belongs to the current paper.");
-        }
-        const matches =
-          selection?.attachmentKey === attachment.key &&
-          selection.libraryID === attachment.libraryID;
-        return toolResult({
-          ...describeAttachment(attachment),
-          selection: matches
-            ? {
-                text: selection.text,
-                page:
-                  selection.pageIndex === undefined
-                    ? undefined
-                    : selection.pageIndex + 1,
-                pageLabel: selection.pageLabel,
-                uri: selection.uri,
-              }
-            : null,
-        });
+        return result
+          ? toolResult(result)
+          : toolError("No matching PDF belongs to the current paper.");
+      }
+      if (material === "annotations") {
+        const result = readPaperAnnotationsResult(item, paper, args);
+        return result
+          ? toolResult(result)
+          : toolError("No matching PDF belongs to the current paper.");
       }
       const attachment = currentAttachment(item, paper, args);
       if (!attachment)
         return toolError("No matching PDF belongs to the current paper.");
-      const source = describeAttachment(attachment);
-      if (material === "annotations") {
-        return toolResult({
-          ...source,
-          annotations: attachment
-            .getAnnotations()
-            .filter((annotation) => !annotation.deleted)
-            .map((annotation) => {
-              const page = annotationPage(annotation.annotationPosition);
-              return {
-                itemKey: annotation.key,
-                type: annotation.annotationType,
-                text: annotation.annotationText || undefined,
-                comment: annotation.annotationComment || undefined,
-                page,
-                pageLabel: annotation.annotationPageLabel || undefined,
-                uri:
-                  page === undefined
-                    ? source.uri
-                    : `${source.uri}?page=${page}`,
-              };
-            }),
-        });
-      }
       const authorized = () => {
         const current = active(args.turnId);
         const target = options.library

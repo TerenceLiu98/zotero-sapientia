@@ -30,7 +30,10 @@ describe("Zotero quitting", function () {
     await until(() => chat.getState().execution === "executing");
     const pid = (await agent.processes())[0].pid;
 
-    await plugin().hooks.onShutdown({ appShutdown: true });
+    await plugin().hooks.onShutdown({
+      appShutdown: true,
+      removeMcpRegistrations: false,
+    });
 
     assert.isUndefined(Zotero.Sapientia, "the plugin is gone");
     await until(async () => !(await isAlive(pid)), { timeout: 8000 });

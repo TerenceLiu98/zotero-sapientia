@@ -117,6 +117,7 @@ export class ChatController {
     private readonly writeHandoff?: WriteHandoff,
     readonly library = false,
     private readonly libraryThreadId?: string,
+    private readonly externalMcpRunning?: () => boolean,
   ) {
     if (library)
       this.state.libraryWrites = { direct: false, tagDeletion: false };
@@ -439,6 +440,7 @@ export class ChatController {
           this.paperTools ? turn.assistantId : null,
           this.state.libraryWrites,
           recap,
+          this.externalMcpRunning?.() === true,
         ),
       );
       turn.settle();
@@ -983,11 +985,18 @@ function promptBlocks(
   toolTurnId: string | null,
   libraryWrites?: ChatState["libraryWrites"],
   recap?: string,
+  externalMcpRunning = false,
 ): acp.ContentBlock[] {
   const blocks: acp.ContentBlock[] = [{ type: "text", text }];
   const paper = context?.paper;
   const tagItems = context?.tagItems;
   if (recap) blocks.push({ type: "text", text: recap });
+  if (externalMcpRunning && toolTurnId) {
+    blocks.push({
+      type: "text",
+      text: `Use the zotero-sapientia tools with turnId "${toolTurnId}" for this conversation. Ignore the zotero-sapientia-local server; it is a read-only server for external clients.`,
+    });
+  }
   if (libraryWrites && toolTurnId) {
     blocks.push({
       type: "text",

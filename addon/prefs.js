@@ -8,3 +8,6 @@ pref("readOnly", false);
 pref("marginalia", false);
 pref("selectionShortcut", "");
 pref("selectionPrompt", "Translate this to {language}");
+pref("mcpEnabled", false);
+pref("mcpPort", 23120);
+pref("mcpSyncedAgents", "");

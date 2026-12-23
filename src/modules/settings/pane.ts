@@ -23,7 +23,9 @@ import { agentIcon } from "../ui/agent-icon";
 import { h, iconButton, lucideIcon } from "../ui/dom";
 import { ensureUIStyles } from "../ui/styles";
 import { createSelectionShortcutRows } from "../marginalia/shortcut-settings";
+import type { StandaloneMcpService } from "../../mcp/standalone";
 import { createLibraryModelSettings } from "./library-model";
+import { createMcpSettings } from "./mcp";
 import { SETTINGS_STYLES } from "./styles";
 
 /** The editor's text fields. */
@@ -54,6 +56,7 @@ interface Field {
 export function renderSettingsPane(
   doc: Document,
   container: Element,
+  mcp: StandaloneMcpService,
 ): () => void {
   const style = h(doc, "style", {}, SETTINGS_STYLES);
   const releaseUIStyles = ensureUIStyles(doc);
@@ -137,6 +140,7 @@ export function renderSettingsPane(
   addButton.prepend(lucideIcon(doc, Plus, 15));
   const addEditor = h(doc, "div");
   const libraryModel = createLibraryModelSettings(doc, closeEditor);
+  const mcpSettings = createMcpSettings(doc, mcp);
   const marginaliaLabel = getString("marginalia-settings");
   const marginaliaPref = `${config.prefsPrefix}.marginalia`;
   const marginaliaEnabled = h(doc, "input", {
@@ -203,6 +207,7 @@ export function renderSettingsPane(
         ...createSelectionShortcutRows(doc),
       ),
     ),
+    mcpSettings.element,
   );
 
   function field(text: TextField): Field {
@@ -565,6 +570,7 @@ export function renderSettingsPane(
     disposed = true;
     releaseUIStyles();
     libraryModel.dispose();
+    mcpSettings.dispose();
     doc.defaultView?.removeEventListener("unload", dispose);
     Zotero.Prefs.unregisterObserver(profileObserver);
     Zotero.Prefs.unregisterObserver(defaultObserver);

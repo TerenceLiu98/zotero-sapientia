@@ -49,6 +49,85 @@ export function subprocess(): Subprocess {
     .Subprocess as Subprocess;
 }
 
+export interface CommandResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+}
+
+const DRAIN_TIMEOUT_MS = 500;
+
+/** Runs a command to completion, killing it if it exceeds timeoutMs. */
+export async function runCommand({
+  command,
+  args,
+  env,
+  timeoutMs,
+}: {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  timeoutMs: number;
+}): Promise<CommandResult> {
+  const proc = await subprocess().call({
+    command,
+    arguments: args,
+    environment: env,
+    stderr: "pipe",
+  });
+  try {
+    await proc.stdin.close();
+  } catch {
+    // The command may already have closed stdin.
+  }
+  let stdout = "";
+  let stderr = "";
+  const consume = async (
+    pipe: GeckoPipeReader,
+    append: (chunk: string) => void,
+  ) => {
+    try {
+      for (let chunk; (chunk = await pipe.readString());) append(chunk);
+    } catch {
+      // A killed process closes its pipes.
+    }
+  };
+  const outDone = consume(proc.stdout, (chunk) => {
+    stdout += chunk;
+  });
+  const errDone = consume(proc.stderr, (chunk) => {
+    stderr += chunk;
+  });
+  const exitPromise = proc.wait().then(
+    (exit) => exit,
+    () => ({ exitCode: -1 }),
+  );
+  const exited = await Promise.race([
+    exitPromise,
+    Zotero.Promise.delay(timeoutMs).then(() => null),
+  ]);
+  const timedOut = exited === null;
+  if (timedOut) {
+    try {
+      await proc.kill(0);
+    } catch {
+      // The process may have exited just as the timeout fired.
+    }
+    await Promise.race([exitPromise, Zotero.Promise.delay(DRAIN_TIMEOUT_MS)]);
+  }
+  await Promise.race([
+    Promise.allSettled([outDone, errDone]),
+    Zotero.Promise.delay(DRAIN_TIMEOUT_MS),
+  ]);
+  return {
+    exitCode: timedOut ? -1 : exited.exitCode,
+    stdout,
+    stderr,
+    timedOut,
+  };
+}
+
 /** Runs a short helper to completion and returns what it wrote to stdout. */
 export async function runHelper(
   command: string,

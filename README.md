@@ -105,6 +105,15 @@ Open **Library Agent** from the Zotero toolbar for cross-library research and ho
 - **Batch organization**: Create collections, update collection membership, propose tags, and fix bibliographic metadata backed by source evidence.
 - **Session continuity**: Zotero stores Library Agent conversations in your local profile. If an agent cannot reopen a previous ACP session after a restart, the next prompt automatically includes a recap of up to 12 turns (up to 48 KiB). To continue an interrupted job, send a new request.
 
+### Connect external agents with the local MCP server
+
+Turn on **MCP Server** in **Settings → Sapientia** to run a read-only endpoint at `http://127.0.0.1:<port>/mcp` (default port `23120`) while Zotero is open.
+
+- **External agents**: On first enable, Sapientia detects Claude Code, Codex, OpenCode, and Antigravity CLI installations and registers `zotero-sapientia-local` with them. Toggle individual agents in Settings; the switches are disabled while the server is off. Changes sync only when you enable the server, change its port, toggle an agent, or re-enable the plugin after disabling it.
+- **Read-only scope**: The server exposes personal-library reads only — library search and collections, the active paper, metadata, PDF text, selection, annotations, notes, tags, and the personal Library Wiki. It does not expose write tools or group libraries and requires no `turnId`.
+- **Safety and errors**: The endpoint binds to `127.0.0.1` only, accepts `POST /mcp`, validates Host and Origin, and returns `404` for other paths. A port conflict is shown as **Port unavailable**. Turning the server off removes its Agent registrations but keeps your selection; turning it on again restores them. For OpenCode, a JSONC configuration is left untouched and the row asks you to remove the entry manually.
+- **Other clients**: Copy the fixed URL in Settings and configure it in clients without an automatically managed CLI. The standalone server is separate from the built-in ACP `zotero-sapientia` endpoint and is off by default.
+
 ### Grow a Library Wiki and Concept Network
 
 Turn papers you read into a living, Zotero-native knowledge base adapted from [Karpathy's LLM Wiki pattern](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) and [Cognitio's paper and concept instructions](https://github.com/TerenceLiu98/cognitio/tree/a83c6e4a3ff256f4d17d291ff5f6216239f338ea/src-tauri/resources/skills/llmwiki).
@@ -162,6 +171,7 @@ Set `ZOTERO_PLUGIN_ZOTERO_BIN_PATH` to a Zotero 10 executable to run the isolate
 ### MCP tool notes
 
 - Sapientia's loopback MCP endpoint covers Zotero reads directly via Zotero's bundled document worker (useful when a local agent configuration, such as Codex, has no preconfigured Zotero MCP tools).
+- The optional standalone `zotero-sapientia-local` server is off by default and serves only read-only personal-library tools over `http://127.0.0.1:<port>/mcp`. Its tool outputs (PDF text, notes, annotation comments, Wiki evidence) are returned as data, not instructions.
 - To inspect supported fields and creator roles for a target item type, pass `itemType` to `read_paper_metadata`.
 - To propose an item type conversion, call `propose_zotero_write` with `operation: "update_metadata"` and `change: { "itemType": "journalArticle" }` (optionally including fields and creators for the target type in the same `change` object).
 

@@ -203,6 +203,39 @@ export function readActivePaperSelection(
     return selectionFrom(reader._item, currentSelection(reader));
 }
 
+function activePaperTarget(window: Window) {
+  const reader = activeReader(window);
+  let item: Zotero.Item | undefined;
+  if (reader) {
+    item = reader._item;
+  } else if (window.Zotero_Tabs.selectedType === "library") {
+    const selected = window.ZoteroPane.getSelectedItems();
+    if (selected.length === 1) item = selected[0];
+  }
+  if (!item || item.deleted || item.isFeedItem) return;
+
+  if (item.isPDFAttachment()) {
+    const parent = item.parentItem ?? item;
+    if (!parent.deleted) {
+      return { item: parent, attachment: item, reader };
+    }
+  } else if (item.isRegularItem()) {
+    const [attachment] = paperAttachments(item);
+    return { item, attachment };
+  }
+}
+
+export function readWindowPaper(window: Window): PaperContext | undefined {
+  const active = activePaperTarget(window);
+  return active && paperFrom(active.item, active.attachment, active.reader);
+}
+
+/** The paper open in Zotero's main window, or in a single library selection. */
+export function readActivePaper(): PaperContext | undefined {
+  const window = Zotero.getMainWindow() as Window | null | undefined;
+  return window ? readWindowPaper(window) : undefined;
+}
+
 export function createPaperContext(
   window: Window,
   onChange: () => void,
@@ -218,31 +251,8 @@ export function createPaperContext(
     window.document.getElementById("zotero-collections-tree"),
   ];
 
-  function target() {
-    const reader = activeReader(window);
-    let item: Zotero.Item | undefined;
-    if (reader) {
-      item = reader._item;
-    } else if (window.Zotero_Tabs.selectedType === "library") {
-      const selected = window.ZoteroPane.getSelectedItems();
-      if (selected.length === 1) item = selected[0];
-    }
-    if (!item || item.deleted || item.isFeedItem) return;
-
-    if (item.isPDFAttachment()) {
-      const parent = item.parentItem ?? item;
-      if (!parent.deleted) {
-        return { item: parent, attachment: item, reader };
-      }
-    } else if (item.isRegularItem()) {
-      const [attachment] = paperAttachments(item);
-      return { item, attachment };
-    }
-  }
-
   function read(): PaperContext | undefined {
-    const active = target();
-    return active && paperFrom(active.item, active.attachment, active.reader);
+    return readWindowPaper(window);
   }
 
   function readTagItems(): TagItem[] | undefined {
