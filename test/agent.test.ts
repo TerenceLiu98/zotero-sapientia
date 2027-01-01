@@ -1,5 +1,7 @@
 import { assert } from "chai";
+import { launchProcess } from "../src/acp/process";
 import { ChatController } from "../src/chat/controller";
+import { withTimeout } from "../src/utils/async";
 import {
   isAlive,
   lastAnswer,
@@ -28,6 +30,36 @@ describe("connecting to an agent", function () {
     assert.isOk(first, "the agent was started");
     return first;
   }
+
+  it("preserves split UTF-8 on stdin and flushes an incomplete character on close", async () => {
+    const child = await launchProcess({
+      command: agent.profile().command,
+      args: ["-e", "process.stdin.pipe(process.stdout)"],
+      cwd: agent.dir,
+      env: {},
+    });
+    try {
+      const writer = child.stdin.getWriter();
+      // Split 中 after its first byte, then leave a partial character at EOF.
+      await writer.write(new Uint8Array([0x41, 0xe4]));
+      await writer.write(new Uint8Array([0xb8, 0xad, 0xe5]));
+      await writer.close();
+      const reader = child.stdout.getReader() as ReadableStreamDefaultReader;
+      const bytes: number[] = [];
+      while (bytes.length < 7) {
+        const { value, done } = await withTimeout(
+          reader.read(),
+          5000,
+          () => new Error("Missing echoed stdin bytes"),
+        );
+        if (done) break;
+        bytes.push(...value);
+      }
+      assert.deepEqual(bytes, [0x41, 0xe4, 0xb8, 0xad, 0xef, 0xbf, 0xbd]);
+    } finally {
+      await child.terminate();
+    }
+  });
 
   it("launches the process with the configured command, arguments, environment and working directory", async () => {
     use(agent.profile(["--note", "two words", `it's "quoted"`]));

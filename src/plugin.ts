@@ -193,18 +193,34 @@ export function createPlugin(): Plugin {
 
       async onShutdown({ appShutdown, removeMcpRegistrations }) {
         stopping = true;
-        await starting;
-        if (marginaliaObserver !== undefined)
-          Zotero.Prefs.unregisterObserver(marginaliaObserver);
-        disposeMarginalia?.();
-        disposeSelectionShortcut?.();
-        // When Zotero itself is quitting there is no interface left to remove.
-        if (!appShutdown) {
-          release();
+        try {
+          await starting?.catch((error) =>
+            logError("Plugin startup failed before shutdown", error),
+          );
+          const cleanup = [
+            () => {
+              if (marginaliaObserver !== undefined)
+                Zotero.Prefs.unregisterObserver(marginaliaObserver);
+            },
+            () => disposeMarginalia?.(),
+            () => disposeSelectionShortcut?.(),
+            () => {
+              if (!appShutdown) release();
+            },
+            () => chat.shutdown(),
+            () => library.shutdown(),
+            () => mcp.shutdown(removeMcpRegistrations),
+          ];
+          const results = await Promise.allSettled(
+            cleanup.map(async (dispose) => dispose()),
+          );
+          for (const result of results) {
+            if (result.status === "rejected")
+              logError("Plugin shutdown failed", result.reason);
+          }
+        } finally {
+          Zotero.Sapientia = undefined;
         }
-        await Promise.all([chat.shutdown(), library.shutdown()]);
-        await mcp.shutdown(removeMcpRegistrations);
-        Zotero.Sapientia = undefined;
       },
 
       onMainWindowLoad,

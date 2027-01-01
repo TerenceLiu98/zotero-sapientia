@@ -102,10 +102,10 @@ const wikiTurns = new WeakMap<
   AbortSignal,
   {
     snapshot: WikiPage[];
-    pages: Map<number, string>;
     alreadyInWiki: boolean;
   }
 >();
+const pdfReads = new WeakMap<AbortSignal, Map<string, Map<number, string>>>();
 
 const readers = {
   read_paper_metadata: {
@@ -552,7 +552,6 @@ export async function callPaperTool(
         state = wikiTurns.get(turn.signal) ?? {
           snapshot,
           alreadyInWiki,
-          pages: new Map<number, string>(),
         };
         wikiTurns.set(turn.signal, state);
         return toolResult({
@@ -560,7 +559,8 @@ export async function callPaperTool(
           alreadyInWiki: state.alreadyInWiki,
         });
       }
-      if (!update?.success || !state?.pages.size)
+      const pages = pdfReads.get(turn.signal)?.get(attachment.key);
+      if (!update?.success || !state || !pages?.size)
         return toolError(
           "Call read_wiki_context and read_current_paper before proposing an update.",
         );
@@ -569,7 +569,7 @@ export async function callPaperTool(
           libraryID: paper.libraryID,
           paperKey: paper.itemKey,
           attachmentKey: attachment.key,
-          pages: [...state.pages].map(([page, text]) => ({ page, text })),
+          pages: [...pages].map(([page, text]) => ({ page, text })),
         },
         update.data,
         state.snapshot,
@@ -777,14 +777,13 @@ export async function callPaperTool(
         if (authorized()) {
           if (!("pages" in result)) return result;
           turn.recordPdfRead?.(result.pages);
-          const wiki = wikiTurns.get(turn.signal);
-          if (
-            wiki &&
-            result.attachmentKey === turn.paper?.attachment?.itemKey
-          ) {
-            for (const { page, text } of result.pages)
-              wiki.pages.set(page, text);
-          }
+          const reads =
+            pdfReads.get(turn.signal) ?? new Map<string, Map<number, string>>();
+          const pages =
+            reads.get(result.attachmentKey) ?? new Map<number, string>();
+          for (const { page, text } of result.pages) pages.set(page, text);
+          reads.set(result.attachmentKey, pages);
+          pdfReads.set(turn.signal, reads);
           return toolResult(result);
         }
       } catch {

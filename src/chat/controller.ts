@@ -93,6 +93,7 @@ export class ChatController {
   };
 
   private readonly listeners = new Set<Listener>();
+  private readonly queuedPermissions: AgentPermission[] = [];
   private connection: AgentConnection | null = null;
   private paperTools: ReturnType<typeof startPaperTools> | null = null;
   private sessionCwd: string = defaultWorkspace();
@@ -812,19 +813,15 @@ export class ChatController {
     const signal = this.turn?.abort.signal;
     const allowOnce = options.find(({ kind }) => kind === "allow_once");
     const denyOnce = options.find(({ kind }) => kind === "reject_once");
-    if (
-      !signal ||
-      signal.aborted ||
-      sessionId !== this.sessionId ||
-      !allowOnce ||
-      this.state.agentPermission
-    )
+    if (!signal || signal.aborted || sessionId !== this.sessionId || !allowOnce)
       return { outcome: { outcome: "cancelled" } };
 
     return new Promise((resolve) => {
       const cancel = () => {
-        signal.removeEventListener("abort", cancel);
-        this.update({ agentPermission: null });
+        if (this.state.agentPermission === permission) {
+          this.queuedPermissions.length = 0;
+          this.update({ agentPermission: null });
+        }
         resolve({ outcome: { outcome: "cancelled" } });
       };
       const permission: AgentPermission = {
@@ -833,10 +830,13 @@ export class ChatController {
           JSON.stringify(toolCall.rawInput, null, 2) ?? "",
         ),
         decide: (allow) => {
-          if (this.state.agentPermission !== permission) return;
+          if (signal.aborted || this.state.agentPermission !== permission)
+            return;
           const option = allow ? allowOnce : denyOnce;
           signal.removeEventListener("abort", cancel);
-          this.update({ agentPermission: null });
+          this.update({
+            agentPermission: this.queuedPermissions.shift() ?? null,
+          });
           resolve({
             outcome: option
               ? { outcome: "selected", optionId: option.optionId }
@@ -845,7 +845,8 @@ export class ChatController {
         },
       };
       signal.addEventListener("abort", cancel, { once: true });
-      this.update({ agentPermission: permission });
+      if (this.state.agentPermission) this.queuedPermissions.push(permission);
+      else this.update({ agentPermission: permission });
     });
   }
 
@@ -925,7 +926,11 @@ export class ChatController {
   private update(patch: Partial<ChatState>): void {
     this.state = { ...this.state, ...patch };
     for (const listener of [...this.listeners]) {
-      listener(this.state);
+      try {
+        listener(this.state);
+      } catch (error) {
+        logError("Chat state listener failed", error);
+      }
     }
   }
 }

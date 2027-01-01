@@ -13,16 +13,25 @@ const BORROWED = [
   "AbortController",
 ] as const;
 
+export function requireWindow(): Window {
+  // Gecko accepts null for any window type, including a standalone Reader.
+  const wm = Services.wm as unknown as {
+    getMostRecentWindow(type: null): Window | null;
+  };
+  const win = Zotero.getMainWindow() ?? wm.getMostRecentWindow(null);
+  if (!win) throw new Error("No Zotero window is available for DOM access.");
+  return win;
+}
+
 /**
  * Gives the plugin's scope the globals it lacks. It runs before anything in
  * the plugin uses them: Zotero's own startup has to be over first, because
  * the borrowed constructors belong to its main window.
  */
 export function installGlobals(): void {
-  const mainWindow = Zotero.getMainWindow();
   for (const name of BORROWED) {
     if (!(name in _globalThis)) {
-      _globalThis[name] = mainWindow[name];
+      _globalThis[name] = requireWindow()[name];
     }
   }
   // The SDK reports a message it had to drop through `console`, so without

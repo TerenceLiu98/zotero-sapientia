@@ -1,4 +1,4 @@
-import { redactor } from "../utils/log";
+import { logError, redactor } from "../utils/log";
 import { applyWikiUpdate } from "../modules/wiki/store";
 import { applyWrite } from "./apply";
 import type {
@@ -67,7 +67,13 @@ export class WriteApprovals {
 
   private publish(review: Review | null) {
     this.review = review;
-    for (const listener of this.listeners) listener(review);
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(review);
+      } catch (error) {
+        logError("Write review listener failed", error);
+      }
+    }
   }
 
   request: WriteHandoff = (proposal, signal) => {
@@ -104,45 +110,46 @@ export class WriteApprovals {
   async confirm(id: number) {
     const active = this.active;
     if (active?.view.id !== id || active.view.phase !== "pending") return;
-    if (!this.canWrite()) {
-      this.cancel(id);
-      return;
-    }
-    const { signal } = active.cancellation;
-    active.view = { ...active.view, phase: "running" };
-    this.publish(active.view);
-    for (const change of active.view.proposal.operations) {
-      if (signal.aborted) break;
-      const { target, operation } = change;
-      let outcome: WriteOutcome;
-      try {
-        if (change.operation === "report_metadata_unresolved") {
-          outcome = unresolvedOutcome(change);
-        } else if (change.operation === "update_wiki") {
-          if (!this.canWrite()) throw new Error("Zotero is in read-only mode.");
-          await applyWikiUpdate(change.change);
-          outcome = { target, operation, status: "applied" };
-        } else {
-          const result = await applyWrite(change, signal, this.permissions);
-          if (result === null) break;
-          outcome = { ...result, operation };
-        }
-      } catch (error) {
-        outcome = {
-          target,
-          operation,
-          status: "failed",
-          error: writeError(error),
-        };
-      }
-      active.view = {
-        ...active.view,
-        outcomes: [...active.view.outcomes, outcome],
-      };
+    try {
+      if (!this.canWrite()) return;
+      const { signal } = active.cancellation;
+      active.view = { ...active.view, phase: "running" };
       this.publish(active.view);
-      await Zotero.Promise.delay(0);
+      for (const change of active.view.proposal.operations) {
+        if (signal.aborted) break;
+        const { target, operation } = change;
+        let outcome: WriteOutcome;
+        try {
+          if (change.operation === "report_metadata_unresolved") {
+            outcome = unresolvedOutcome(change);
+          } else if (change.operation === "update_wiki") {
+            if (!this.canWrite())
+              throw new Error("Zotero is in read-only mode.");
+            await applyWikiUpdate(change.change);
+            outcome = { target, operation, status: "applied" };
+          } else {
+            const result = await applyWrite(change, signal, this.permissions);
+            if (result === null) break;
+            outcome = { ...result, operation };
+          }
+        } catch (error) {
+          outcome = {
+            target,
+            operation,
+            status: "failed",
+            error: writeError(error),
+          };
+        }
+        active.view = {
+          ...active.view,
+          outcomes: [...active.view.outcomes, outcome],
+        };
+        this.publish(active.view);
+        await Zotero.Promise.delay(0);
+      }
+    } finally {
+      this.finish(active);
     }
-    this.finish(active);
   }
 
   cancel(id: number) {

@@ -1,5 +1,6 @@
 import { assert } from "chai";
 import type { WikiProposal, WikiSource } from "../../src/modules/wiki/model";
+import { PAPER_TAG } from "../../src/modules/wiki/note";
 import {
   applyWikiUpdate,
   listWikiPages,
@@ -182,6 +183,54 @@ describe("Zotero-native Library Wiki", function () {
     });
     return;
   }
+
+  it("evicts newly cached notes and collections on a failed Wiki save", async function () {
+    const agent = await makeAgent("Wiki rollback");
+    const { source, paper } = await fixture(
+      agent.dir,
+      "Rollback",
+      "wiki-rollback",
+    );
+    const wikiCollection = () =>
+      Zotero.Collections.getByLibrary(paper.libraryID).find(
+        (collection) =>
+          !collection.deleted && collection.name === "Sapientia Wiki",
+      );
+    const before = wikiCollection();
+    const tagBefore = Zotero.Tags.getID(PAPER_TAG);
+    const review = await prepareWikiUpdate(
+      source,
+      proposal("wiki-rollback page one", "Rollback"),
+      await listWikiPages(),
+    );
+    const save = Zotero.Item.prototype.save;
+    let noteID = 0;
+    Zotero.Item.prototype.save = async function (options) {
+      const result = await save.call(this, options);
+      if (!this.isNote() || this.parentID !== paper.id) return result;
+      noteID = this.id;
+      const collection = wikiCollection()!;
+      // Simulate stale cache entries surviving Zotero's own rollback callbacks.
+      Zotero.DB.addCurrentCallback("rollback", () => {
+        Zotero.Items.registerObject(this);
+        if (!before) Zotero.Collections.registerObject(collection);
+      });
+      throw new Error("Failed after caching the paper note");
+    };
+    let failure: unknown;
+    try {
+      await applyWikiUpdate(review);
+    } catch (error) {
+      failure = error;
+    } finally {
+      Zotero.Item.prototype.save = save;
+    }
+    assert.include(String(failure), "Failed after caching the paper note");
+    assert.isFalse(Zotero.Items.exists(noteID));
+    assert.deepEqual(paper.getNotes(), []);
+    assert.strictEqual(wikiCollection(), before);
+    assert.equal(Zotero.Tags.getID(PAPER_TAG), tagBefore);
+  });
 
   it("updates one shared concept without duplicating notes or losing source-specific evidence", async function () {
     const fixtureAgent = await makeAgent("Wiki store");

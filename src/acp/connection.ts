@@ -4,7 +4,7 @@ import { version } from "../../package.json";
 import type { LaunchSpec } from "../agents/launch";
 import { withTimeout } from "../utils/async";
 import { UserError } from "../utils/errors";
-import { redactor } from "../utils/log";
+import { logError, redactor } from "../utils/log";
 import { launchProcess, type AgentProcess } from "./process";
 
 const CLIENT_NAME = "zotero-sapientia";
@@ -296,7 +296,11 @@ export class AgentConnection {
 
   private emit(event: AgentEvent): void {
     for (const listener of [...this.listeners]) {
-      listener(event);
+      try {
+        listener(event);
+      } catch (error) {
+        logError("Agent event listener failed", error);
+      }
     }
   }
 }

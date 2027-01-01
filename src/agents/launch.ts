@@ -1,7 +1,6 @@
 import { subprocess } from "../acp/subprocess";
 import { logWarn } from "../utils/log";
 import { UserError } from "../utils/errors";
-import { removeUnfinishedInstalls } from "./npx";
 import type { AgentProfile } from "./profile";
 
 /** Everything needed to start an agent process. */
@@ -102,13 +101,14 @@ async function loginShellEnvironment(): Promise<Record<string, string>> {
       command: shell,
       arguments: ["-lic", `printf '\\n${ENV_MARKER}\\n'; /usr/bin/env`],
       environmentAppend: true,
-      stderr: "pipe",
+      stderr: "ignore",
     });
     let output = "";
     const read = (async () => {
       for (let chunk; (chunk = await proc.stdout.readString());) {
         output += chunk;
       }
+      await proc.wait();
     })();
     const completed = await Promise.race([
       read.then(() => true),
@@ -150,16 +150,18 @@ export function defaultWorkspace(): string {
 
 /**
  * Turns a saved profile into everything needed to start the agent, resolving
- * the executable on the agent's PATH, checking the working directory, and
- * clearing an adapter install that npx left unfinished.
+ * the executable on the agent's PATH and checking the working directory.
  */
 export async function resolveLaunchSpec(
   profile: AgentProfile,
 ): Promise<LaunchSpec> {
-  const base =
-    profile.id.startsWith("detected-") && !Object.hasOwn(profile.env, "PATH")
-      ? await withLocalPaths(await loadBaseEnvironment())
-      : await baseEnvironment();
+  let base = await baseEnvironment();
+  if (
+    profile.id.startsWith("detected-") &&
+    !Object.hasOwn(profile.env, "PATH")
+  ) {
+    base = await withLocalPaths(base);
+  }
   const env = { ...base, ...profile.env };
   let command: string;
   try {
@@ -190,7 +192,6 @@ export async function resolveLaunchSpec(
     );
   }
 
-  await removeUnfinishedInstalls(profile.args);
   return { command, args: profile.args, env, cwd };
 }
 

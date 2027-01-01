@@ -330,7 +330,7 @@ async function writeJSON(path: string, snapshot: object): Promise<void> {
 }
 
 export function libraryRecap(messages: readonly ChatMessage[]): string {
-  const encoder = new (Zotero.getMainWindow().TextEncoder)();
+  const encoder = new TextEncoder();
   const bytes = (text: string) => encoder.encode(text).length;
   const heading =
     "Prior Library Agent conversation. Use this for context and act only on the new request.\n";

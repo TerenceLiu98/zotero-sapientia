@@ -1,4 +1,5 @@
 import type { LaunchSpec } from "../agents/launch";
+import { prepareNpxLaunch } from "../agents/npx";
 import type { FromAgent, ToAgent } from "./types";
 import { UserError } from "../utils/errors";
 import { runHelper, subprocess, type GeckoProcess } from "./subprocess";
@@ -66,7 +67,12 @@ class GeckoAgentProcess implements AgentProcess {
       // The pipe takes a string and encodes it itself, which keeps buffer
       // ownership inside Gecko's subprocess module.
       write: async (chunk: Uint8Array) => {
-        await raw.stdin.write(this.decoder.decode(chunk));
+        const text = this.decoder.decode(chunk, { stream: true });
+        if (text) await raw.stdin.write(text);
+      },
+      close: async () => {
+        const rest = this.decoder.decode();
+        if (rest) await raw.stdin.write(rest);
       },
     }) as unknown as ToAgent;
   }
@@ -127,6 +133,7 @@ class GeckoAgentProcess implements AgentProcess {
 }
 
 export async function launchProcess(spec: LaunchSpec): Promise<AgentProcess> {
+  const release = await prepareNpxLaunch(spec.args);
   let raw: GeckoProcess;
   try {
     raw = await subprocess().call({
@@ -137,13 +144,16 @@ export async function launchProcess(spec: LaunchSpec): Promise<AgentProcess> {
       stderr: "pipe",
     });
   } catch (error) {
+    release?.();
     throw new UserError(
       "process-launch-failed",
       { detail: describe(error) },
       { cause: error },
     );
   }
-  return new GeckoAgentProcess(raw);
+  const agent = new GeckoAgentProcess(raw);
+  if (release) void agent.exited.then(release);
+  return agent;
 }
 
 interface ProcessEntry {

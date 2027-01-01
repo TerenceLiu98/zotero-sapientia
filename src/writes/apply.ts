@@ -12,16 +12,41 @@ import {
 } from "./request";
 
 type TrackChanges = (item: Zotero.Item, ...fields: string[]) => void;
+type CreatedObject = Zotero.Item | Zotero.Collection;
 
 export async function runItemTransaction<T>(
-  run: (track: TrackChanges) => Promise<T>,
+  run: (
+    track: TrackChanges,
+    trackNew: (object: CreatedObject) => void,
+  ) => Promise<T>,
 ) {
   const affected = new Map<Zotero.Item, string[]>();
+  const created: CreatedObject[] = [];
   try {
     return await Zotero.DB.executeTransaction(() =>
-      run((item, ...fields) => affected.set(item, fields)),
+      run(
+        (item, ...fields) => affected.set(item, fields),
+        (object) => created.push(object),
+      ),
     );
   } catch (error) {
+    // A save can register an ID in Items or Collections before it fails.
+    for (const object of created) {
+      try {
+        if (object.id) object.ObjectsClass.unload([object.id]);
+      } catch (unloadError) {
+        logError("Could not unload a rolled-back Zotero object", unloadError);
+      }
+    }
+    // Zotero caches new tag IDs before commit. A rolled-back Wiki note can
+    // otherwise leave the next save pointing at a tag row that no longer exists.
+    if (created.some((object) => object instanceof Zotero.Item)) {
+      try {
+        await Zotero.Tags.init();
+      } catch (reloadError) {
+        logError("Could not reload rolled-back Zotero tags", reloadError);
+      }
+    }
     // A failed save may have changed the in-memory item before rollback.
     for (const [item, fields] of affected) {
       try {

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { config } from "../../package.json";
+import { requireWindow } from "../utils/globals";
 import {
   resolveLibraryCollection,
   resolveLibraryPaper,
@@ -315,8 +316,7 @@ export function parseNoteHTML(
 }
 
 function sanitizeNote(src: string): string {
-  const doc =
-    Zotero.getMainWindow().document.implementation.createHTMLDocument();
+  const doc = requireWindow().document.implementation.createHTMLDocument();
   const body = doc.body!;
   body.append(parseNoteHTML(src, body));
   const html = String(body.innerHTML).trim();

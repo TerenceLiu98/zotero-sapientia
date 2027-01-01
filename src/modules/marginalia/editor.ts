@@ -37,7 +37,11 @@ export async function openAnnotationDraft(
   source: AnnotationSource,
   text: string,
   anchor: HTMLElement,
-  options: { label?: string; onSaved?(item: Zotero.Item): void } = {},
+  options: {
+    label?: string;
+    mode?: "append" | "replace";
+    onSaved?(item: Zotero.Item): void;
+  } = {},
 ): Promise<void> {
   const doc = anchor.ownerDocument;
   const window = doc?.defaultView;
@@ -166,7 +170,10 @@ export async function openAnnotationDraft(
     const target = await readAnnotationTarget(source);
     if (!draft.matches(":popover-open")) return;
     before = target.comment;
-    input.value = [before, text].filter(Boolean).join("\n\n");
+    input.value =
+      options.mode === "replace"
+        ? text
+        : [before, text].filter(Boolean).join("\n\n");
     if (!target.editable) throw new UserError("marginalia-target-read-only");
     input.readOnly = false;
     save.disabled = false;

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { requireWindow } from "../../utils/globals";
 
 export const WIKI_COLLECTION = "Sapientia Wiki";
 export const PAPER_TAG = "sapientia:wiki:paper";
@@ -46,10 +47,9 @@ const payloadSchema = z.object({
 export type WikiRecord = z.infer<typeof recordSchema>;
 
 function documentFor(html: string): Document {
-  return new (Zotero.getMainWindow().DOMParser)().parseFromString(
-    html,
-    "text/html",
-  );
+  const Parser =
+    typeof DOMParser === "undefined" ? requireWindow().DOMParser : DOMParser;
+  return new Parser().parseFromString(html, "text/html");
 }
 
 function managedBlock(doc: Document) {

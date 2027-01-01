@@ -26,6 +26,30 @@ function prepare(...operations: unknown[]) {
 }
 
 describe("Library Agent writes", function () {
+  it("finishes reviews and accepts another request after a listener throws", async () => {
+    const item = await paper("Review listener target");
+    const proposal = await prepare({
+      operation: "add_tags",
+      itemID: item.id,
+      change: { tags: ["Reviewed"] },
+    });
+    const writes = new WriteApprovals({ writeAllowed: () => true });
+    writes.subscribe((review) => {
+      if (review?.phase === "running") throw new Error("Review render failed");
+    });
+    let id = 0;
+    writes.subscribe((review) => {
+      if (review?.phase === "pending") id = review.id;
+    });
+    const signal = new AbortController().signal;
+    const first = writes.request(proposal, signal);
+    await writes.confirm(id);
+    assert.equal((await first)?.outcomes[0].status, "applied");
+    const second = writes.request(proposal, signal);
+    writes.cancel(id);
+    assert.equal((await second)?.status, "cancelled");
+  });
+
   it("creates collections and applies explicit item membership changes", async () => {
     const item = await paper("Library membership target");
     const writes = new WriteApprovals({

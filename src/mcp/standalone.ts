@@ -9,6 +9,7 @@ import {
   listStandaloneTools,
 } from "../context/standalone-tools";
 import { toolError } from "../context/paper-tools";
+import { withTimeout } from "../utils/async";
 import { logError, logWarn } from "../utils/log";
 import {
   detectMcpAgents,
@@ -116,6 +117,7 @@ export function createStandaloneMcpService(): StandaloneMcpService {
   const errors = new Map<McpAgentId, McpAgentError>();
   const removedAfterInvalidation = new Set<McpAgentId>();
   let server: McpHttpServer | null = null;
+  let closingServer = Promise.resolve();
   let serverError: McpServerState["error"] = null;
   let serverGeneration = 0;
   let invalidatedGeneration: number | null = null;
@@ -201,24 +203,29 @@ export function createStandaloneMcpService(): StandaloneMcpService {
     monitorServer(instance);
   }
 
+  function closeServer(current: McpHttpServer) {
+    const close = async () => {
+      try {
+        await withTimeout(
+          current.close(),
+          MCP_CLEANUP_BUDGET_MS,
+          () => new Error("Timed out closing the standalone MCP server"),
+        );
+      } catch (cause) {
+        logWarn("Could not stop the standalone MCP server", cause);
+      }
+    };
+    closingServer = Promise.all([closingServer, close()]).then(() => {});
+  }
+
   function stopListening(error: McpServerState["error"] = null) {
     stopMonitor();
     const current = server;
     server = null;
     serverError = error;
     serverGeneration += 1;
+    if (current) closeServer(current);
     emit();
-    if (current) {
-      try {
-        void current
-          .close()
-          .catch((cause) =>
-            logWarn("Could not stop the standalone MCP server", cause),
-          );
-      } catch (cause) {
-        logWarn("Could not stop the standalone MCP server", cause);
-      }
-    }
   }
 
   function answer(message: {
@@ -346,7 +353,8 @@ export function createStandaloneMcpService(): StandaloneMcpService {
   }
 
   async function enableByUser() {
-    if (disposed || server) return;
+    await closingServer;
+    if (disposed || server || !readEnabled()) return;
     const next = createServer(port);
     if (!next) {
       serverError = "port-unavailable";
@@ -371,7 +379,8 @@ export function createStandaloneMcpService(): StandaloneMcpService {
   }
 
   async function changePort(newPort: number) {
-    if (disposed) return;
+    await closingServer;
+    if (disposed || !readEnabled()) return;
     if (!isValidMcpPort(newPort)) {
       serverError = "port-unavailable";
       emit();
@@ -393,18 +402,8 @@ export function createStandaloneMcpService(): StandaloneMcpService {
       emit();
       return;
     }
+    if (previous) closeServer(previous);
     startListening(next);
-    if (previous) {
-      try {
-        void previous
-          .close()
-          .catch((cause) =>
-            logWarn("Could not stop the previous standalone MCP server", cause),
-          );
-      } catch (cause) {
-        logWarn("Could not stop the previous standalone MCP server", cause);
-      }
-    }
     await syncAfterStart();
   }
 
@@ -465,7 +464,7 @@ export function createStandaloneMcpService(): StandaloneMcpService {
       if (resumeMcpAgents) await enqueue(syncAfterStart);
     },
     async shutdown(removeRegistrations: boolean) {
-      if (disposed) return;
+      if (disposed) return closingServer;
       disposed = true;
       for (const observer of observers)
         Zotero.Prefs.unregisterObserver(observer);
@@ -473,11 +472,12 @@ export function createStandaloneMcpService(): StandaloneMcpService {
       if (removeRegistrations && server) {
         invalidatedGeneration = serverGeneration;
       }
+      const deadline = Date.now() + MCP_CLEANUP_BUDGET_MS;
       stopListening();
+      await closingServer;
       if (!removeRegistrations) {
         return;
       }
-      const deadline = Date.now() + MCP_CLEANUP_BUDGET_MS;
       const remaining = () => Math.max(0, deadline - Date.now());
       await Promise.race([queue, Zotero.Promise.delay(remaining())]);
       const left = remaining();

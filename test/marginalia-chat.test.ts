@@ -1,4 +1,5 @@
 import { assert } from "chai";
+import { config } from "../package.json";
 import { CHAT_PANE_ID } from "../src/modules/sidebar/section";
 import {
   mainWindow,
@@ -76,8 +77,10 @@ function click(selector: string) {
 describe("saving Reader conversations to Zotero annotations", function () {
   this.timeout(60000);
 
-  it("asks from a native underline and appends a reply only after Save", async () => {
+  it("appends chat replies but replaces the native comment for AI rewrites", async () => {
     await reset();
+    const pref = `${config.prefsPrefix}.marginalia`;
+    const initial = Zotero.Prefs.get(pref, true) === true;
     const fixture = await makeAgent("annotation answer");
     use(fixture.profile());
     const paper = await makePaper(
@@ -170,6 +173,32 @@ describe("saving Reader conversations to Zotero annotations", function () {
       assert.equal(mark.annotationText, passage);
       assert.deepEqual(JSON.parse(mark.annotationPosition), position);
 
+      Zotero.Prefs.set(pref, true, true);
+      const row = `[data-sidebar-annotation-id="${mark.key}"]`;
+      const ai = () =>
+        doc.querySelector<HTMLButtonElement>(
+          `${row} .sap-marginalia-preview-ai`,
+        );
+      await until(ai);
+      ai()!.click();
+      doc
+        .querySelector<HTMLButtonElement>(
+          `${row} .sap-marginalia-rewrite-menu button`,
+        )!
+        .click();
+      const rewrite = () =>
+        doc.querySelector<HTMLTextAreaElement>(
+          ".sap-annotation-draft textarea",
+        );
+      await until(() => rewrite()?.readOnly === false);
+      const revised = rewrite()!.value;
+      assert.match(revised, /^You said: /);
+      assert.notInclude(revised, "Earlier comment");
+      assert.include(mark.annotationComment, "Earlier comment");
+      doc.querySelector<HTMLButtonElement>(saveSelector)!.click();
+      await until(() => !rewrite());
+      assert.equal(mark.annotationComment, revised);
+
       mark.deleted = true;
       await mark.saveTx();
       click(".sap-save-conversation");
@@ -189,6 +218,7 @@ describe("saving Reader conversations to Zotero annotations", function () {
       );
       click(cancelSelector);
     } finally {
+      Zotero.Prefs.set(pref, initial, true);
       await reset();
     }
   });

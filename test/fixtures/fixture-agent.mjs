@@ -93,7 +93,7 @@ const STORE_VERSION = 1;
 let sessionCounter = 0;
 /** The turn that is running, if any. */
 let turn = null;
-let permissionResponse;
+const permissionResponses = new Map();
 
 // Written synchronously, so that nothing is lost when the agent exits.
 const send = (message) => writeSync(1, `${JSON.stringify(message)}\n`);
@@ -226,6 +226,7 @@ async function runTurn(id, session, prompt) {
       if (result?.isError) throw new Error(result.content[0].text);
       return JSON.parse(result.content[0].text);
     };
+    const { pages } = await call("read_current_paper", { page: 1 });
     const { instructions: wikiInstructions, wiki } =
       await call("read_wiki_context");
     if (
@@ -242,7 +243,6 @@ async function runTurn(id, session, prompt) {
         "The Wiki did not instruct the agent to write in English",
       );
     }
-    const { pages } = await call("read_current_paper", { page: 1 });
     await call("read_paper_annotations");
     const evidence = [{ page: 1, quote: pages[0].text.trim() }];
     const second = evidence[0].quote.startsWith("wiki-other-tab");
@@ -489,19 +489,20 @@ async function runTurn(id, session, prompt) {
       );
       const turnId = /turnId "([^"]+)"/.exec(context?.text)?.[1];
       const calls = JSON.parse(rest.join(":"));
-      for (const [name, args] of calls) {
-        if (command === "permission-tools") {
+      if (command === "permission-tools") {
+        const permissions = calls.map(([name, args], index) => {
+          const id = `fixture-permission-${index}`;
           const permission = new Promise((resolve) => {
-            permissionResponse = resolve;
+            permissionResponses.set(id, resolve);
           });
           send({
             jsonrpc: "2.0",
-            id: "fixture-permission",
+            id,
             method: "session/request_permission",
             params: {
               sessionId: session.sessionId,
               toolCall: {
-                toolCallId: "read-tags",
+                toolCallId: id,
                 title: name,
                 rawInput: args ?? {},
               },
@@ -511,9 +512,14 @@ async function runTurn(id, session, prompt) {
               ],
             },
           });
-          if ((await permission)?.outcome?.optionId !== "allow")
-            return end("cancelled");
-        }
+          return permission;
+        });
+        chunk("Permissions requested.");
+        const replies = await Promise.all(permissions);
+        if (replies.some((reply) => reply?.outcome?.optionId !== "allow"))
+          return end("cancelled");
+      }
+      for (const [name, args] of calls) {
         const result = await callZoteroTool(session.mcpServers[0], name, {
           turnId,
           ...args,
@@ -632,10 +638,10 @@ async function runTurn(id, session, prompt) {
 }
 
 async function handle(message) {
-  if (message.id === "fixture-permission" && message.method === undefined) {
+  if (permissionResponses.has(message.id) && message.method === undefined) {
     log(message);
-    permissionResponse?.(message.result);
-    permissionResponse = undefined;
+    permissionResponses.get(message.id)(message.result);
+    permissionResponses.delete(message.id);
     return;
   }
   if (message.id === undefined) {

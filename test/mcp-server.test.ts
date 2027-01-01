@@ -665,7 +665,7 @@ describe("standalone MCP server", function () {
       );
       assert.equal(response.status, 200);
       const message = parseRpc(response);
-      assert.isTrue(message.result.isError);
+      assert.deepEqual(value(message.result), catalog);
       assert.notInclude(response.body, "TypeError");
     } finally {
       Zotero.getMainWindow = originalMainWindow;

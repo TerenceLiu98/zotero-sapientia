@@ -63,10 +63,10 @@ function marksOf(reader: Reader) {
   return pages;
 }
 
-function watchView(view: PdfView, schedule: () => void) {
+function watchView(view: PdfView, schedule: () => void, owner: Window) {
   const win = view._iframeWindow!;
   let bus: typeof win.PDFViewerApplication.eventBus;
-  const resize = new (Zotero.getMainWindow().ResizeObserver)(schedule);
+  const resize = new owner.ResizeObserver(schedule);
   resize.observe(view._iframe);
   win.document.addEventListener("scroll", schedule, true);
   win.addEventListener("resize", schedule);
@@ -115,48 +115,55 @@ function attachSidebar(doc: Document, reader: Reader, actions: ReaderActions) {
   let dirtySidebar = true;
   let disposed = false;
   let enhanced = false;
-  const resize = new (Zotero.getMainWindow().ResizeObserver)(schedule);
+  const resize = new win.ResizeObserver(schedule);
   doc.addEventListener("scroll", schedule, true);
   win.addEventListener("resize", schedule);
-  const observer = new (Zotero.getMainWindow().MutationObserver)(
-    (changes: MutationRecord[]) => {
-      if (
-        !changes.some(({ target, addedNodes, removedNodes }) => {
-          const element =
-            target?.nodeType === 1
-              ? (target as Element)
-              : target?.parentElement;
-          if (
-            !element ||
-            element.closest(
-              ".sap-marginalia-connectors, .sap-marginalia-preview, .sap-marginalia-ask-footer",
-            )
+  const observer = new win.MutationObserver((changes: MutationRecord[]) => {
+    if (
+      !changes.some(({ target, addedNodes, removedNodes }) => {
+        const element =
+          target?.nodeType === 1 ? (target as Element) : target?.parentElement;
+        if (
+          !element ||
+          element.closest(
+            ".sap-marginalia-connectors, .sap-marginalia-preview, .sap-marginalia-ask-footer",
           )
-            return false;
-          return (
-            element === doc.body ||
-            Boolean(element.closest("#sidebarContainer")) ||
-            [...addedNodes, ...removedNodes].some(
-              (node) =>
-                node?.nodeType === 1 &&
-                ((node as Element).matches("iframe, #sidebarContainer") ||
-                  (node as Element).querySelector("iframe, #sidebarContainer")),
-            )
-          );
-        })
-      )
-        return;
-      dirtySidebar = true;
-      schedule();
-    },
-  );
-  if (doc.body)
-    observer.observe(doc.body, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: ["class", "hidden", "aria-selected", "contenteditable"],
-    });
+        )
+          return false;
+        return (
+          element === doc.body ||
+          Boolean(element.closest("#sidebarContainer")) ||
+          [...addedNodes, ...removedNodes].some(
+            (node) =>
+              node?.nodeType === 1 &&
+              ((node as Element).matches("iframe, #sidebarContainer") ||
+                (node as Element).querySelector("iframe, #sidebarContainer")),
+          )
+        );
+      })
+    )
+      return;
+    dirtySidebar = true;
+    schedule();
+  });
+  if (doc.body) {
+    // The Reader's observer cannot read an options object from the plugin sandbox.
+    const options = Components.utils.cloneInto(
+      {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: [
+          "class",
+          "hidden",
+          "aria-selected",
+          "contenteditable",
+        ],
+      },
+      win,
+    );
+    observer.observe(doc.body, options);
+  }
 
   function schedule() {
     if (!disposed) frame ??= win.requestAnimationFrame(render);
@@ -173,7 +180,7 @@ function attachSidebar(doc: Document, reader: Reader, actions: ReaderActions) {
     }
     for (const view of mounted) {
       if (!views.has(view._iframe))
-        views.set(view._iframe, watchView(view, schedule));
+        views.set(view._iframe, watchView(view, schedule, win));
     }
   }
 

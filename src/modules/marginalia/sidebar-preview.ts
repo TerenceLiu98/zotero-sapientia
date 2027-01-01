@@ -359,7 +359,7 @@ function mountRow(
       if (controller.signal.aborted || !element.isConnected) return;
       if ((current.annotationComment || "") !== source.comment)
         throw new UserError("marginalia-reader-comment-changed");
-      await openAnnotationDraft(source, result, ai);
+      await openAnnotationDraft(source, result, ai, { mode: "replace" });
     } catch (cause) {
       if (controller.signal.aborted) return;
       logWarn("Could not rewrite a marginal comment", cause);

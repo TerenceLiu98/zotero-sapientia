@@ -394,7 +394,7 @@ export async function applyWikiUpdate(review: WikiReview): Promise<void> {
   const plan = prepared.get(review);
   if (!plan) throw new Error("This Wiki proposal is no longer available.");
   prepared.delete(review);
-  await runItemTransaction(async (track) => {
+  await runItemTransaction(async (track, trackNew) => {
     const { paper } = await resolveSource(plan.source);
     const current = await readPages();
     if (
@@ -420,6 +420,7 @@ export async function applyWikiUpdate(review: WikiReview): Promise<void> {
       collection = new Zotero.Collection();
       Object.assign(collection, { libraryID: paper.libraryID });
       collection.name = WIKI_COLLECTION;
+      trackNew(collection);
       await collection.save();
     }
     for (const { key, title, record, previous } of plan.writes) {
@@ -432,6 +433,7 @@ export async function applyWikiUpdate(review: WikiReview): Promise<void> {
           throw new Error(
             "A Wiki note with this key already exists. Start a fresh review.",
           );
+        trackNew(note);
         if (record.kind === "paper") {
           note.parentID = paper.id;
           track(paper, "childItems");
