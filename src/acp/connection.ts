@@ -74,6 +74,10 @@ export class AgentConnection {
     return this.capabilities.loadSession === true;
   }
 
+  get supportsImagePrompt(): boolean {
+    return this.capabilities.promptCapabilities?.image === true;
+  }
+
   private readonly connection: acp.ClientConnection;
   private readonly listeners = new Set<Listener>();
   private exitCode: number | null = null;

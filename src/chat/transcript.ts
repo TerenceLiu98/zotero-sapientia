@@ -7,7 +7,28 @@ export interface AnswerSelection {
   text: string;
 }
 
-export type ChatSelection = SelectedText | AnswerSelection;
+export const MAX_TURN_IMAGES = 4;
+
+export interface ImageSelection extends Omit<SelectedText, "text"> {
+  kind: "image";
+  pageIndex: number;
+  rect?: [number, number, number, number];
+  annotationKey?: string;
+  width: number;
+  height: number;
+  mimeType: "image/jpeg" | "image/png";
+  /** Raw base64 without a data URL prefix. */
+  data: string;
+  imageOmitted?: boolean;
+}
+
+export type ChatSelection = SelectedText | AnswerSelection | ImageSelection;
+
+export function isImageSelection(
+  selection: ChatSelection,
+): selection is ImageSelection {
+  return "kind" in selection && selection.kind === "image";
+}
 
 export interface TurnContext {
   readonly paper?: PaperContext;
@@ -199,7 +220,10 @@ function rawPreview(value: unknown): string | undefined {
   if (typeof value === "string") return preview(value);
   const json = JSON.stringify(
     value,
-    (key, child: unknown) => (TOOL_SECRET_KEY.test(key) ? "••••••" : child),
+    function (key, child: unknown) {
+      if (key === "data" && this.type === "image") return undefined;
+      return TOOL_SECRET_KEY.test(key) ? "••••••" : child;
+    },
     2,
   );
   if (json !== undefined) return preview(json);

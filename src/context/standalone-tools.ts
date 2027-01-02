@@ -8,6 +8,7 @@ import {
   searchLibrary,
 } from "./library";
 import {
+  currentAttachment,
   describeAttachment,
   paperAttachments,
   paperMetadata,
@@ -17,12 +18,14 @@ import {
   type SelectedText,
 } from "./paper";
 import {
-  currentAttachment,
+  pdfImageDescription,
+  pdfImageSchema,
   readPaperAnnotationsResult,
   readPaperNotesResult,
   readPaperSelectionResult,
   readPaperTagsResult,
   readPdf,
+  readPdfImage,
   toolError,
   toolResult,
 } from "./paper-tools";
@@ -58,6 +61,7 @@ const pdfSchema = z.strictObject({
   startPage: page.optional(),
   endPage: page.optional(),
 });
+const imageSchema = pdfImageSchema.omit({ turnId: true, libraryID: true });
 const itemSchema = z.strictObject(item);
 const attachmentSchema = z.strictObject(attachmentItem);
 const wikiSchema = z.strictObject({
@@ -76,6 +80,7 @@ const descriptions = {
     "Read-only external access: read a paper's bibliographic metadata and PDF attachments. Omit itemID and itemKey to use the active paper.",
   read_paper_pdf:
     "Read-only external access: read PDF text from a paper. Pass page for one physical page (1-based), or startPage and endPage for a range. Omit all three for full text. Omit paper identifiers to use the active paper.",
+  read_pdf_page_image: `Read-only external access: ${pdfImageDescription} Omit paper identifiers to use the active paper.`,
   read_paper_selection:
     "Read-only external access: read the current PDF selection if it belongs to the paper. Omit paper identifiers to use the active paper.",
   read_paper_annotations:
@@ -103,6 +108,7 @@ export function listStandaloneTools() {
     tool("get_active_paper", activePaperSchema),
     tool("read_paper_metadata", itemSchema),
     tool("read_paper_pdf", pdfSchema),
+    tool("read_pdf_page_image", imageSchema),
     tool("read_paper_selection", attachmentSchema),
     tool("read_paper_annotations", attachmentSchema),
     tool("read_paper_notes", itemSchema),
@@ -234,8 +240,13 @@ export async function callStandaloneTool(
         attachments: paperAttachments(target.item).map(describeAttachment),
       });
     }
-    case "read_paper_pdf": {
-      const parsed = pdfSchema.safeParse(input);
+    case "read_paper_pdf":
+    case "read_pdf_page_image": {
+      const image =
+        name === "read_pdf_page_image"
+          ? imageSchema.safeParse(input)
+          : undefined;
+      const parsed = image ?? pdfSchema.safeParse(input);
       if (!parsed.success) return invalid(name, parsed.error);
       const target = await resolveTarget(parsed.data, deps);
       if ("error" in target) return toolError(target.error);
@@ -246,6 +257,16 @@ export async function callStandaloneTool(
       );
       if (!attachment)
         return toolError("No matching PDF belongs to the current paper.");
+      if (image?.success)
+        return readPdfImage(attachment, image.data, () => {
+          const item = Zotero.Items.get(target.item.id);
+          return (
+            isPersonalTarget(item) &&
+            item.key === target.item.key &&
+            currentAttachment(item, target.paper, image.data)?.id ===
+              attachment.id
+          );
+        });
       try {
         const result = await readPdf(attachment, parsed.data, () => true);
         return "pages" in result ? toolResult(result) : result;

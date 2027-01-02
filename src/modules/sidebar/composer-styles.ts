@@ -32,6 +32,28 @@ export const COMPOSER_STYLES = `
   overscroll-behavior-inline: contain;
   cursor: auto;
 }
+.sap-context-image {
+  flex: none;
+  align-self: start;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--sap-border);
+  border-radius: 10px;
+  background: var(--sap-ui-subtle);
+  font-size: 12px;
+}
+.sap-context-image img {
+  width: 40px;
+  height: 48px;
+  object-fit: contain;
+  border-radius: 5px;
+}
+.sap-context-image span { max-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sap-context-image button.sap-context-remove { width: 20px; min-block-size: 20px; height: 20px; }
+.sap-context-image button.sap-context-remove svg { width: 13px; height: 13px; }
+.sap-composer-image { flex: none; }
 .sap-context-quote {
   position: relative;
   display: flex;
@@ -131,6 +153,9 @@ export const COMPOSER_STYLES = `
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+@container (max-width: 390px) {
+  .sap-composer-image + .sap-composer-permissions .sap-permission-trigger-label { display: none; }
 }
 @container (max-width: 320px) {
   .sap-permission-trigger-label { display: none; }

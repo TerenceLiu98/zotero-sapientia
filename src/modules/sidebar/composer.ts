@@ -1,4 +1,4 @@
-import { ArrowUp, Square } from "lucide";
+import { ArrowUp, ImagePlus, Square } from "lucide";
 import { config } from "../../../package.json";
 import { discoverAgentProfiles } from "../../agents/discovery";
 import type { AgentProfile } from "../../agents/profile";
@@ -23,6 +23,7 @@ interface ComposerActions {
   selectModel(id: string): Promise<void>;
   selectReasoning(id: string): Promise<void>;
   cancelWrites(): void;
+  attachPage?(): void;
   selectedProfileId?(): string;
   libraryPermissions?: LibraryPermissions;
 }
@@ -47,6 +48,15 @@ export function createComposer(
     actions.cancelWrites,
     actions.libraryPermissions,
   );
+  const attachPage = actions.attachPage
+    ? iconButton(
+        doc,
+        getString("context-attach-page"),
+        ImagePlus,
+        actions.attachPage,
+        "sap-composer-image",
+      )
+    : null;
   const send = iconButton(
     doc,
     getString("action-send"),
@@ -71,6 +81,7 @@ export function createComposer(
         doc,
         "div",
         { class: "sap-composer-toolbar" },
+        attachPage,
         permissions.element,
         picker.element,
         send,
@@ -80,6 +91,7 @@ export function createComposer(
 
   let state: ChatState | undefined;
   let submitting = false;
+  let renderingImage = false;
   let switching: "agent" | "model" | "reasoning" | null = null;
   let discoveredProfiles: AgentProfile[] = [];
   let profiles: AgentProfile[] = [];
@@ -94,6 +106,7 @@ export function createComposer(
     const running =
       state?.execution === "executing" || state?.execution === "cancelling";
     const pending =
+      renderingImage ||
       submitting ||
       Boolean(switching) ||
       state?.changingModel ||
@@ -203,6 +216,15 @@ export function createComposer(
   return {
     element,
     input,
+    setImageState(enabled: boolean, busy: boolean) {
+      if (!attachPage) return;
+      attachPage.disabled = !enabled;
+      attachPage.setAttribute("aria-busy", String(busy));
+      if (renderingImage !== busy) {
+        renderingImage = busy;
+        renderControls();
+      }
+    },
     closeMenus() {
       permissions.close();
       picker.close();

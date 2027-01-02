@@ -1,4 +1,13 @@
 import { assert } from "chai";
+import type { ContentBlock } from "@agentclientprotocol/sdk";
+import {
+  createLibraryThreadId,
+  deleteLibraryThread,
+  libraryRecap,
+  loadLibrarySession,
+  saveLibrarySession,
+} from "../src/chat/library-session";
+import { foldUpdate, type ImageSelection } from "../src/chat/transcript";
 import type { PaperContext, SelectedText } from "../src/context/paper";
 import { formatError } from "../src/utils/errors";
 import {
@@ -127,6 +136,169 @@ describe("a conversation", function () {
     assert.include(prompts[1][3].text, quoteB.uri);
     assert.notInclude(JSON.stringify(prompts[1]), quoteA.text);
     assert.deepEqual(prompts[2], prompts[1]);
+  });
+
+  it("snapshots PDF image data and coordinates before negotiating a mixed prompt", async () => {
+    use(
+      agent.profile([
+        "--capabilities",
+        '{"loadSession":true,"promptCapabilities":{"image":true}}',
+      ]),
+    );
+    const chat = plugin().chat;
+    const paper = fixturePaper("PAPERA01", "ATTACHA1", 1);
+    const quote = fixtureExcerpt(paper, "A selected passage", 0);
+    const image = fixtureImage();
+    const sending = chat.send("echo:compare", {
+      selections: [image, quote, { answerId: "42", text: "Prior reply" }],
+    });
+    image.rect![0] = 999;
+    image.data = "changed";
+    assert.isTrue(await sending);
+    const blocks = await receivedPrompt(agent);
+    assert.deepEqual(
+      blocks.map(({ type }) => type),
+      ["text", "text", "text", "image"],
+    );
+    const [question, excerpts, metadata, payload] = blocks;
+    assert.deepEqual(question, { type: "text", text: "echo:compare" });
+    assert.include(JSON.stringify(excerpts), quote.text);
+    assert.include(JSON.stringify(excerpts), "Prior reply");
+    assert.notInclude(JSON.stringify(excerpts), image.uri);
+    const original = fixtureImage();
+    assert.include(JSON.stringify(metadata), original.uri);
+    assert.include(JSON.stringify(metadata), original.mimeType);
+    assert.include(JSON.stringify(metadata), "[10,20,30,40]");
+    assert.notInclude(JSON.stringify(blocks.slice(0, -1)), original.data);
+    assert.deepEqual(payload, {
+      type: "image",
+      data: original.data,
+      mimeType: "image/png",
+      uri: original.uri,
+    });
+    assert.isTrue(chat.getState().supportsImagePrompt);
+    assert.deepInclude(
+      lastAssistant(chat.getState()).context!.selections[0],
+      original,
+    );
+    await chat.disconnect();
+    assert.isFalse(chat.getState().supportsImagePrompt);
+    await chat.restore();
+    assert.isTrue(await chat.regenerate(lastAssistant(chat.getState()).id));
+    const prompts = (await agent.received()).filter(
+      ({ method }) => method === "session/prompt",
+    );
+    assert.deepEqual(prompts[1].params.prompt, blocks);
+  });
+
+  it("explains image omission to a text-only agent and records it on the sent selection", async () => {
+    use(agent.profile());
+    const chat = plugin().chat;
+    const image = fixtureImage();
+    assert.isTrue(await chat.send("echo:figure", { selections: [image] }));
+    const blocks = await receivedPrompt(agent);
+    assert.deepEqual(
+      blocks.map(({ type }) => type),
+      ["text", "text"],
+    );
+    assert.include(JSON.stringify(blocks), image.uri);
+    assert.match(JSON.stringify(blocks), /omitted.*support/i);
+    assert.notInclude(JSON.stringify(blocks), image.data);
+    assert.isFalse(chat.getState().supportsImagePrompt);
+    for (const message of chat.getState().messages)
+      assert.deepEqual(message.context!.selections, [
+        { ...image, imageOmitted: true },
+      ]);
+    assert.isUndefined(image.imageOmitted);
+  });
+
+  it("rejects five images before accepting a turn and sends four alongside text", async () => {
+    use(
+      agent.profile([
+        "--capabilities",
+        '{"promptCapabilities":{"image":true}}',
+      ]),
+    );
+    const chat = plugin().chat;
+    const selections = Array.from({ length: 5 }, (_, index) =>
+      fixtureImage(index),
+    );
+    assert.isFalse(await chat.send("echo:excess", { selections }));
+    assert.isEmpty(chat.getState().messages);
+    assert.isTrue(
+      await chat.send("echo:allowed", {
+        selections: [
+          ...selections.slice(0, 4),
+          { answerId: "42", text: "Prior reply" },
+        ],
+      }),
+    );
+    const images = (await receivedPrompt(agent)).filter(
+      (block) => block.type === "image",
+    );
+    assert.deepEqual(
+      images.map(({ uri }) => uri),
+      selections.slice(0, 4).map(({ uri }) => uri),
+    );
+    assert.equal(count(await agent.received(), "session/prompt"), 1);
+  });
+
+  it("keeps image payloads out of Library Agent snapshots and recaps", async () => {
+    use(agent.profile());
+    const chat = plugin().chat;
+    const image = fixtureImage();
+    const quote = fixtureExcerpt(
+      fixturePaper("PAPERA01", "ATTACHA1", 1),
+      "Passage",
+      0,
+    );
+    assert.isTrue(
+      await chat.send("echo:figure", { selections: [image, quote] }),
+    );
+    const { messages } = chat.getState();
+    const id = createLibraryThreadId();
+    try {
+      await saveLibrarySession(
+        { messages, profileId: "fixture", sessionId: null },
+        id,
+      );
+      const path = PathUtils.join(
+        PathUtils.profileDir,
+        "sapientia-library-threads",
+        `${id}.json`,
+      );
+      assert.notInclude(await IOUtils.readUTF8(path), image.data);
+      assert.notInclude(libraryRecap(messages), image.data);
+      const restored = await loadLibrarySession(id);
+      assert.deepEqual(restored?.messages[0].context?.selections, [quote]);
+      // An image reference must not invalidate the rest of a stored chat.
+      const snapshot = JSON.parse(await IOUtils.readUTF8(path));
+      snapshot.messages[0].context.selections.push({
+        kind: "image",
+        uri: image.uri,
+      });
+      await IOUtils.writeJSON(path, snapshot);
+      const withReference = await loadLibrarySession(id);
+      assert.deepEqual(withReference?.messages[0].context?.selections, [quote]);
+    } finally {
+      await deleteLibraryThread(id);
+    }
+  });
+
+  it("omits image bytes in raw Library Agent tool previews", () => {
+    const { data, mimeType } = fixtureImage();
+    const [message] = foldUpdate(
+      [{ id: "1", role: "assistant", blocks: [], stopReason: null }],
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "request",
+        status: "completed",
+        rawOutput: { page: 3, content: [{ type: "image", data, mimeType }] },
+      },
+      true,
+    );
+    assert.include(JSON.stringify(message), mimeType);
+    assert.notInclude(JSON.stringify(message), data);
   });
 
   it("starts a new session, and an empty transcript, for a new conversation", async () => {
@@ -321,6 +493,29 @@ describe("restoring a session", function () {
     assert.equal(count(await agent.received(), "session/new"), 2);
   });
 });
+
+async function receivedPrompt(agent: FixtureAgent): Promise<ContentBlock[]> {
+  return (await agent.received()).find(
+    ({ method }) => method === "session/prompt",
+  )!.params.prompt;
+}
+
+function fixtureImage(pageIndex = 2): ImageSelection {
+  return {
+    kind: "image",
+    attachmentKey: "ATTACHA1",
+    itemKey: "PAPERA01",
+    libraryID: 1,
+    itemTitle: "Paper PAPERA01",
+    pageIndex,
+    rect: [10, 20, 30, 40],
+    uri: `zotero://open-pdf/library/items/ATTACHA1?page=${pageIndex + 1}`,
+    width: 1,
+    height: 1,
+    mimeType: "image/png",
+    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  };
+}
 
 function fixturePaper(
   itemKey: string,

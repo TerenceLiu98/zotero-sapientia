@@ -6,6 +6,8 @@ import {
   getDefaultProfileId,
   loadProfiles,
 } from "../src/agents/store";
+import { ChatController } from "../src/chat/controller";
+import { createContextView } from "../src/modules/sidebar/context";
 import { CHAT_PANE_ID, CHAT_TOGGLE_ID } from "../src/modules/sidebar/section";
 import { createChatView } from "../src/modules/sidebar/view";
 import { getString } from "../src/utils/locale";
@@ -15,6 +17,7 @@ import {
   type FixtureAgent,
   isAlive,
   makeAgent,
+  makePaper,
   mainWindow,
   plugin,
   PREFS_PANE_ID,
@@ -145,6 +148,146 @@ describe("the sidebar", function () {
     };
   }
 
+  for (const capable of [true, false]) {
+    it(`attaches the current page and ${capable ? "sends the image" : "shows omission before and after sending"}`, async () => {
+      use(
+        agent.profile(
+          capable
+            ? [
+                "--capabilities",
+                '{"loadSession":true,"promptCapabilities":{"image":true}}',
+              ]
+            : [],
+        ),
+      );
+      const pdf = await makePaper(
+        agent.dir,
+        "Page attachment",
+        "sidebar-image",
+      );
+      const win = mainWindow();
+      await Zotero.Reader.open(pdf.id);
+      const reader = Zotero.Reader.getByTabID(win.Zotero_Tabs.selectedID)!;
+      const ui = mount();
+      ui.view.setVisible(true);
+      const root = ui.view.element;
+      try {
+        await until(
+          () =>
+            reader._internalReader?._state?.primaryViewStats?.pagesCount === 2,
+        );
+        await reader.navigate({ pageIndex: 1 });
+        await until(
+          () => reader._internalReader._state.primaryViewStats.pageIndex === 1,
+        );
+        assert.isTrue(await ui.chat.connect());
+        const button = root.querySelector<HTMLButtonElement>(
+          ".sap-composer-image",
+        );
+        assert.exists(button);
+        assert.isFalse(button!.disabled);
+        typeInto(ui.input(), "echo:inspect page");
+        button!.click();
+        assert.isTrue(button!.disabled);
+        assert.isTrue(ui.sendStop().disabled);
+        const chip = () =>
+          root.querySelector<HTMLImageElement>(".sap-context-image img");
+        await until(() => chip()?.naturalHeight);
+        const src = chip()!.src;
+        assert.match(src, /^data:image\/jpeg;base64,\/9j/);
+        assert.include(
+          root.querySelector(".sap-context-image")!.textContent,
+          "p. 2",
+        );
+        const warning = () =>
+          root.querySelector<HTMLElement>(".sap-image-warning:not([hidden])");
+        assert.equal(Boolean(warning()), !capable);
+        if (!capable)
+          assert.include(warning()!.textContent, "does not support images");
+        ui.sendStop().click();
+        await until(() => ui.answer() === "inspect page");
+        assert.isNull(chip());
+        assert.isNull(warning());
+        const sent = root.querySelector<HTMLDetailsElement>(
+          ".sap-msg-user details.sap-sent-selection",
+        )!;
+        assert.isFalse(sent.open);
+        assert.equal(
+          Boolean(sent.querySelector("summary .sap-image-omitted")),
+          !capable,
+        );
+        sent.open = true;
+        assert.equal(sent.querySelector("img")!.src, src);
+        assert.include(sent.textContent, "Page attachment");
+        const prompt = (await agent.received()).find(
+          (e) => e.method === "session/prompt",
+        )!.params.prompt;
+        const images = prompt.filter(
+          (block: { type: string }) => block.type === "image",
+        );
+        assert.lengthOf(images, capable ? 1 : 0);
+        const uri = `zotero://open-pdf/library/items/${pdf.key}?page=2`;
+        assert.include(JSON.stringify(prompt), uri);
+        if (capable)
+          assert.deepEqual(images[0], {
+            type: "image",
+            data: src.split(",")[1],
+            mimeType: "image/jpeg",
+            uri,
+          });
+        else assert.notInclude(JSON.stringify(prompt), src.split(",")[1]);
+      } finally {
+        win.Zotero_Tabs.close(reader.tabID);
+        await ui.chat.disconnect();
+      }
+    });
+  }
+
+  it("deduplicates image chips and restores capacity when a chip is removed", async () => {
+    const doc = mainWindow().document;
+    const context = createContextView(doc);
+    const view = createChatView(doc, plugin().chat, undefined, context);
+    const library = createChatView(doc, new ChatController(undefined, true));
+    try {
+      assert.isNull(library.element.querySelector(".sap-composer-image"));
+      const attach = (pageIndex: number) =>
+        context.attach({
+          kind: "image",
+          attachmentKey: "PDF1",
+          libraryID: 1,
+          itemTitle: "Paper",
+          itemKey: "PAPER1",
+          pageIndex,
+          uri: "zotero://open-pdf/library/items/PDF1?page=" + (pageIndex + 1),
+          width: 1,
+          height: 1,
+          mimeType: "image/png",
+          data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        });
+      for (const page of [0, 0, 1, 2, 3, 4]) attach(page);
+      const chips = () =>
+        context.attachments.querySelectorAll<HTMLElement>(".sap-context-image");
+      assert.lengthOf(chips(), 4);
+      const pages = () =>
+        context
+          .snapshot()
+          .selections.map((s) => "pageIndex" in s && s.pageIndex);
+      assert.deepEqual(pages(), [0, 1, 2, 3]);
+      assert.isTrue(
+        view.element.querySelector<HTMLButtonElement>(".sap-composer-image")!
+          .disabled,
+      );
+      context.attachments
+        .querySelectorAll<HTMLButtonElement>(".sap-context-remove")[1]
+        .click();
+      attach(4);
+      assert.deepEqual(pages(), [0, 2, 3, 4]);
+    } finally {
+      view.destroy();
+      library.destroy();
+    }
+  });
+
   it("shows the conversation and what the agent is doing", async function () {
     const ui = mount();
 
@@ -263,7 +406,7 @@ describe("the sidebar", function () {
     use(agent.profile());
     const pdf = "zotero://open-pdf/library/items/ABCD1234";
     await ui.chat.send(
-      `echo:**Result** [p. 3](${pdf}?page=3) [PDF](${pdf}) [unsafe](${pdf}?page=9007199254740992) [zero](${pdf}?page=0) <img src=x> [blocked](zotero://debug/)`,
+      `echo:**Result** [p. 3](${pdf}?page=3) [PDF](${pdf}) [mark](${pdf}?page=3&annotation=HJKL1234) [invalid](${pdf}?page=3&annotation=HJKL1234&extra=1) [unsafe](${pdf}?page=9007199254740992) [zero](${pdf}?page=0) <img src=x> [blocked](zotero://debug/)`,
     );
 
     const view = ui.view.element;
@@ -275,7 +418,7 @@ describe("the sidebar", function () {
       Array.from<HTMLAnchorElement>(
         view.querySelectorAll(".sap-answer-text a"),
       ).map((link) => link.getAttribute("href")),
-      [`${pdf}?page=3`, pdf],
+      [`${pdf}?page=3`, pdf, `${pdf}?page=3&annotation=HJKL1234`],
     );
     const citation = view.querySelector<HTMLAnchorElement>(".sap-citation")!;
     assert.equal(citation.textContent, "1");

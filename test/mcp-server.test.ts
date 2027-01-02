@@ -1,5 +1,6 @@
 import { assert } from "chai";
 import { version } from "../package.json";
+import { startMcpHttpServer } from "../src/context/mcp-http";
 import type { PaperContext } from "../src/context/paper";
 import { callStandaloneTool } from "../src/context/standalone-tools";
 import { startPaperTools } from "../src/context/tool-server";
@@ -83,14 +84,14 @@ async function toolCall(port: number, name: string, args: object = {}) {
   assert.isDefined(response.result, JSON.stringify(response));
   return response.result as {
     isError?: boolean;
-    content: { type: string; text: string }[];
+    content: [
+      { type: "text"; text: string },
+      { type: "image"; mimeType: string; data: string }?,
+    ];
   };
 }
 
-function value(result: {
-  isError?: boolean;
-  content: { type: string; text: string }[];
-}) {
+function value(result: Awaited<ReturnType<typeof toolCall>>) {
   assert.isNotTrue(result.isError, result.content[0]?.text);
   return JSON.parse(result.content[0].text);
 }
@@ -190,6 +191,11 @@ describe("standalone MCP server", function () {
       libraryID: Zotero.Libraries.userLibraryID,
       itemType: "journalArticle",
       title: "Prompt paper",
+      attachment: {
+        itemID: 2,
+        itemKey: "PDF12345",
+        uri: "zotero://open-pdf/library/items/PDF12345",
+      },
       authors: [],
       abstract: "",
       doi: "",
@@ -206,6 +212,7 @@ describe("standalone MCP server", function () {
       const prompts = (await agent.received())
         .filter(({ method }) => method === "session/prompt")
         .map(({ params }) => params.prompt);
+      assert.include(JSON.stringify(prompts.at(-1)), "read_pdf_page_image");
       assert.notInclude(
         JSON.stringify(prompts.at(-1)),
         "zotero-sapientia-local",
@@ -245,6 +252,10 @@ describe("standalone MCP server", function () {
     const otherPort = port === 1024 ? 1025 : port - 1;
     await enableStandalone(port);
     const origin = `http://127.0.0.1:${port}`;
+    const imageRequest = jsonRpcRequest("tools/call", {
+      name: "read_pdf_page_image",
+      arguments: { page: 1 },
+    });
     const noResult = (response: { body: string }) =>
       assert.notInclude(response.body, '"result"');
 
@@ -286,7 +297,7 @@ describe("standalone MCP server", function () {
     ]) {
       const response = await rawHttpRequest(
         port,
-        postRequest({ port, origin: requestOrigin }),
+        postRequest({ port, origin: requestOrigin, body: imageRequest }),
       );
       assert.equal(response.status, 403, `rejected Origin ${requestOrigin}`);
       noResult(response);
@@ -295,7 +306,7 @@ describe("standalone MCP server", function () {
     for (const host of [`127.0.0.1:${otherPort}`, "example.test", null]) {
       const response = await rawHttpRequest(
         port,
-        postRequest({ port, httpVersion: "1.0", host, origin: null }),
+        postRequest({ port, httpVersion: "1.0", host, body: imageRequest }),
       );
       assert.equal(response.status, 403, `HTTP/1.0 Host ${host}`);
       noResult(response);
@@ -426,6 +437,7 @@ describe("standalone MCP server", function () {
         "get_active_paper",
         "read_paper_metadata",
         "read_paper_pdf",
+        "read_pdf_page_image",
         "read_paper_selection",
         "read_paper_annotations",
         "read_paper_notes",
@@ -441,6 +453,10 @@ describe("standalone MCP server", function () {
         "turnId",
         tool.name,
       );
+      if (tool.name === "read_pdf_page_image") {
+        assert.notProperty(tool.inputSchema.properties ?? {}, "libraryID");
+        assert.deepEqual(tool.inputSchema.required, ["page"]);
+      }
     }
     const noActive = {
       activePaper: () => undefined,
@@ -457,6 +473,82 @@ describe("standalone MCP server", function () {
     const extra = await toolCall(port, "get_active_paper", { extra: true });
     assert.isTrue(extra.isError);
     assert.match(extra.content[0].text, /^Invalid arguments/);
+  });
+
+  it("returns page metadata and a decodable image without a turnId", async function () {
+    const port = await freePort();
+    await enableStandalone(port);
+    const dir = await IOUtils.createUniqueDirectory(
+      PathUtils.profileDir,
+      "sapientia test mcp image",
+    );
+    const pdf = await makePaper(dir, "External scan", "mcp-image", {
+      pages: ["cover", null],
+    });
+    const args = {
+      itemID: pdf.parentItem!.id,
+      attachmentKey: pdf.key,
+      page: 2,
+      maxEdgePx: 512,
+      format: "png",
+    };
+    const result = await toolCall(port, "read_pdf_page_image", args);
+    const metadata = value(result);
+    assert.lengthOf(result.content, 2);
+    assert.equal(result.content[0].type, "text");
+    assert.deepInclude(metadata, {
+      attachmentID: pdf.id,
+      attachmentKey: pdf.key,
+      page: 2,
+      pageLabel: "2",
+      totalPages: 2,
+      pageBox: [0, 0, 612, 792],
+      uri: `zotero://open-pdf/library/items/${pdf.key}?page=2`,
+      mimeType: "image/png",
+    });
+    assert.notProperty(metadata, "data");
+    const image = result.content[1]!;
+    assert.equal(image.type, "image");
+    assert.equal(image.mimeType, metadata.mimeType);
+    const decoded = mainWindow().document.createElementNS(
+      "http://www.w3.org/1999/xhtml",
+      "img",
+    ) as HTMLImageElement;
+    decoded.src = `data:${image.mimeType};base64,${image.data}`;
+    await decoded.decode();
+    assert.equal(decoded.naturalWidth, metadata.width);
+    assert.equal(decoded.naturalHeight, metadata.height);
+    assert.isAtMost(Math.max(metadata.width, metadata.height), args.maxEdgePx);
+
+    for (const extra of [{ turnId: "acp" }, { libraryID: pdf.libraryID }]) {
+      const denied = await toolCall(port, "read_pdf_page_image", {
+        ...args,
+        ...extra,
+      });
+      assert.isTrue(denied.isError);
+      assert.match(denied.content[0].text, /^Invalid arguments/);
+    }
+  });
+
+  it("transmits a 1.6 MB base64 image intact over HTTP", async function () {
+    const data = "AB+/".repeat(400_000);
+    const content = [
+      { type: "text", text: "图 1" },
+      { type: "image", mimeType: "image/jpeg", data },
+    ] as const;
+    const server = startMcpHttpServer({
+      port: -1,
+      standalone: true,
+      token: null,
+      answer: async () => ({ result: { content } }),
+    });
+    try {
+      const response = await toolCall(server.port, "fixture_image");
+      assert.deepEqual(response.content[0], content[0]);
+      assert.isTrue(response.content[1]?.data === data);
+    } finally {
+      await server.close();
+    }
   });
 
   it("reads personal library papers, active paper, selection, annotations and Wiki", async function () {
@@ -751,6 +843,9 @@ describe("standalone MCP server", function () {
       assert.equal(active.itemKey, standalonePdf.key);
       const page = value(await toolCall(port, "read_paper_pdf", { page: 1 }));
       assert.equal(page.pages[0].text, `${marker} page one`);
+      const image = await toolCall(port, "read_pdf_page_image", { page: 1 });
+      assert.equal(value(image).attachmentKey, standalonePdf.key);
+      assert.equal(image.content[1]?.mimeType, "image/jpeg");
       assert.equal(
         value(
           await toolCall(port, "read_paper_pdf", {
@@ -785,6 +880,16 @@ describe("standalone MCP server", function () {
     await until(() => !!groupReader._internalReader?._state);
     try {
       assert.isTrue((await toolCall(port, "get_active_paper")).isError);
+      for (const args of [
+        { page: 1 },
+        { itemID: groupPdf.id, page: 1 },
+        { itemID: source.parentItem!.id, attachmentID: groupPdf.id, page: 1 },
+      ]) {
+        const denied = await toolCall(port, "read_pdf_page_image", args);
+        assert.isTrue(denied.isError);
+        assert.lengthOf(denied.content, 1);
+        assert.equal(denied.content[0].type, "text");
+      }
       assert.isTrue(
         (
           await toolCall(port, "read_paper_pdf", {
@@ -983,6 +1088,7 @@ describe("standalone MCP server", function () {
       const prompts = (await agent.received())
         .filter(({ method }) => method === "session/prompt")
         .map(({ params }) => params.prompt);
+      assert.include(JSON.stringify(prompts.at(-1)), "read_pdf_page_image");
       assert.include(
         JSON.stringify(prompts.at(-1)),
         "Ignore the zotero-sapientia-local server",

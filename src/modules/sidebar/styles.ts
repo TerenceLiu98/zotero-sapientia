@@ -123,6 +123,20 @@ export const CHAT_STYLES =
 }
 .sap-sent-selection summary { cursor: pointer; white-space: normal; }
 .sap-sent-selection summary svg { margin-inline: 2px 5px; vertical-align: text-bottom; }
+.sap-sent-selection img {
+  display: block;
+  margin-block: 6px;
+  max-width: min(100%, 220px);
+  max-height: 180px;
+  object-fit: contain;
+  border-radius: 4px;
+}
+.sap-image-warning, .sap-image-omitted {
+  color: light-dark(#994506, #ffbc7a);
+  font-size: 12px;
+}
+.sap-image-warning { margin-block-start: 4px; }
+.sap-image-omitted { margin-inline-start: 6px; }
 .sap-sent-selection-text { margin-block-start: 5px; user-select: text; }
 .sap-sent-selection-source { color: var(--fill-secondary); }
 .sap-sent-selection-source:empty { display: none; }
@@ -347,6 +361,49 @@ export const CHAT_STYLES =
 .sap-write-note pre { white-space: pre-wrap; }
 .sap-write-note a[title] { text-decoration: underline; }
 .sap-write-tags { margin: 0; padding-inline-start: 16px; }
+.sap-annotation-review {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  font-size: 12px;
+  user-select: text;
+}
+.sap-annotation-type { font-weight: 600; }
+.sap-annotation-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-inline-end: 6px;
+  border: 1px solid var(--sap-border);
+  border-radius: 50%;
+  background-color: var(--sap-annotation-color);
+}
+.sap-annotation-review a { color: var(--sap-ui-accent); }
+.sap-annotation-quote {
+  margin: 0;
+  padding-inline-start: 8px;
+  border-inline-start: 3px solid var(--sap-annotation-color);
+  white-space: pre-wrap;
+}
+.sap-annotation-thumbnail { max-width: 100%; max-height: 96px; border-radius: 4px; }
+.sap-annotation-comment.sap-write-note { padding: 0; border: 0; }
+.sap-annotation-review :is(.sap-annotation-quote, .sap-annotation-thumbnail) + .sap-annotation-comment {
+  padding-block-start: 6px;
+  border-block-start: 1px solid var(--sap-border);
+}
+.sap-annotation-comment .katex { font-family: KaTeX_Main, "Times New Roman", serif; }
+.sap-annotation-review .sap-write-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0;
+  list-style: none;
+}
+.sap-annotation-review .sap-write-tags li {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--fill-quinary);
+}
 .sap-write-target, .sap-write-status { font-size: 11px; color: var(--fill-secondary); }
 .sap-write-error { color: var(--color-invalid); }
 .sap-write-actions {

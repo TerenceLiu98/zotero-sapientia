@@ -35,10 +35,12 @@ export async function makePaper(
     parent,
     pages = [`${marker} page one`, `${marker} page two`],
     complete = true,
+    pageGeometry = "/MediaBox [0 0 612 792]",
   }: {
     parent?: Zotero.Item;
     pages?: (string | null)[];
     complete?: boolean;
+    pageGeometry?: string;
   } = {},
 ) {
   const stream = (text: string | null) => {
@@ -51,7 +53,7 @@ export async function makePaper(
     return `<< /Length ${content.length} >>\nstream\n${content}endstream`;
   };
   const page = (streamID: number) =>
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${streamID} 0 R >>`;
+    `<< /Type /Page /Parent 2 0 R ${pageGeometry} /Resources << /Font << /F1 3 0 R >> >> /Contents ${streamID} 0 R >>`;
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     `<< /Type /Pages /Kids [${pages.map((_, index) => `${4 + index} 0 R`).join(" ")}] /Count ${pages.length} >>`,

@@ -12,7 +12,7 @@ import { formatError, UserError } from "../../utils/errors";
 import { getString } from "../../utils/locale";
 import { logWarn } from "../../utils/log";
 import { h, iconButton, lucideIcon, setIconButton } from "../ui/dom";
-import { markdownFragment, PDF_LINK, WEB_LINK } from "../ui/markdown";
+import { annotationCommentFragment } from "../ui/markdown";
 import { dismissOnEscape, menuNavigation } from "../ui/overlay";
 import {
   canEditAnnotation,
@@ -392,21 +392,7 @@ function mountRow(
       const value = annotation.annotationComment || "";
       if (raw !== value) {
         raw = value;
-        const fragment = markdownFragment(doc, value);
-        for (const link of fragment.querySelectorAll("a[data-sap-href]")) {
-          const url = link.getAttribute("data-sap-href") ?? "";
-          link.removeAttribute("data-sap-href");
-          const pdf = PDF_LINK.test(url);
-          if (!pdf && !WEB_LINK.test(url)) continue;
-          link.setAttribute("href", url);
-          link.addEventListener("click", (event: Event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            if (pdf) Zotero.getMainWindow()?.ZoteroPane.loadURI(url);
-            else Zotero.launchURL(url);
-          });
-        }
-        rendered.replaceChildren(fragment);
+        rendered.replaceChildren(annotationCommentFragment(doc, value));
         schedule();
       }
       focusEditor();

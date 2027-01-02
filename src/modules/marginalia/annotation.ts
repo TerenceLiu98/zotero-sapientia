@@ -1,12 +1,10 @@
-import { z } from "zod";
+import type { z } from "zod";
+import {
+  annotationColor,
+  annotationSortIndex,
+  positionSchema,
+} from "../../context/annotation-format";
 import { UserError } from "../../utils/errors";
-
-const rect = z.tuple([z.number(), z.number(), z.number(), z.number()]);
-const positionSchema = z.object({
-  pageIndex: z.number().int().nonnegative(),
-  rects: z.array(rect).min(1),
-  nextPageRects: z.array(rect).optional(),
-});
 
 export interface AnnotationSource {
   attachmentKey: string;
@@ -38,12 +36,10 @@ export function captureAnnotationSource(
     pageLabel: annotation.pageLabel || String(position.pageIndex + 1),
     pageIndex: position.pageIndex,
     position,
-    color: /^#[\da-f]{6}$/i.test(annotation.color)
+    color: annotationColor.test(annotation.color)
       ? annotation.color
       : Zotero.Annotations.DEFAULT_COLOR,
-    sortIndex:
-      annotation.sortIndex ||
-      `${String(position.pageIndex).padStart(5, "0")}|000000|00000`,
+    sortIndex: annotation.sortIndex || annotationSortIndex(position.pageIndex),
     comment: "",
   };
 }

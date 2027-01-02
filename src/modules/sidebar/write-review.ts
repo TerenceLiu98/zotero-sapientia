@@ -7,6 +7,7 @@ import {
   FilePlus2,
   FolderMinus,
   FolderPlus,
+  Highlighter,
   LoaderCircle,
   ShieldCheck,
   Tag,
@@ -21,8 +22,10 @@ import {
 } from "../../writes/request";
 import { h, iconButton, lucideIcon } from "../ui/dom";
 import { renderWikiReview } from "../wiki/review";
+import { renderAnnotationReview } from "./annotation-review";
 
 const labels: Record<ApprovedChange["operation"], MessageId> = {
+  create_annotation: "write-create-annotation",
   create_note: "write-create-note",
   edit_note: "write-edit-note",
   add_tags: "write-add-tags",
@@ -35,6 +38,7 @@ const labels: Record<ApprovedChange["operation"], MessageId> = {
   update_wiki: "wiki-review-title",
 };
 const icons = {
+  create_annotation: Highlighter,
   create_note: FilePlus2,
   edit_note: FilePenLine,
   add_tags: Tag,
@@ -167,8 +171,44 @@ export function createWriteReview(doc: Document, writes: WriteApprovals) {
           : null,
       );
     }
-    const content = change.change;
     const target = outcome?.target ?? change.target;
+    const operation = multiple
+      ? h(
+          doc,
+          "strong",
+          { class: "sap-write-operation" },
+          getString(labels[change.operation]),
+        )
+      : null;
+    const status =
+      outcome || running
+        ? h(
+            doc,
+            "div",
+            { class: outcome?.error ? "sap-write-error" : "sap-write-status" },
+            getString(`write-outcome-${outcome?.status ?? "waiting"}`),
+            outcome?.error ? h(doc, "div", {}, outcome.error) : null,
+          )
+        : null;
+    if (change.operation === "create_annotation") {
+      return h(
+        doc,
+        "li",
+        { class: "sap-write-row" },
+        operation,
+        multiple
+          ? h(doc, "div", { class: "sap-write-target" }, target.title)
+          : null,
+        renderAnnotationReview(
+          doc,
+          outcome?.uri ? { ...change.change, uri: outcome.uri } : change.change,
+        ),
+        change.change.unchanged && outcome?.status === "unchanged"
+          ? null
+          : status,
+      );
+    }
+    const content = change.change;
     const collectionTarget =
       "collectionKey" in target ? target.collectionKey : undefined;
     const evidence = "evidence" in content ? content.evidence : undefined;
@@ -225,14 +265,7 @@ export function createWriteReview(doc: Document, writes: WriteApprovals) {
       doc,
       "li",
       { class: "sap-write-row" },
-      multiple
-        ? h(
-            doc,
-            "strong",
-            { class: "sap-write-operation" },
-            getString(labels[change.operation]),
-          )
-        : null,
+      operation,
       h(
         doc,
         "dl",
@@ -400,15 +433,7 @@ export function createWriteReview(doc: Document, writes: WriteApprovals) {
           ),
         ]),
       ),
-      outcome || running
-        ? h(
-            doc,
-            "div",
-            { class: outcome?.error ? "sap-write-error" : "sap-write-status" },
-            getString(`write-outcome-${outcome?.status ?? "waiting"}`),
-            outcome?.error ? h(doc, "div", {}, outcome.error) : null,
-          )
-        : null,
+      status,
     );
   }
 

@@ -1,6 +1,7 @@
 import type * as acp from "@agentclientprotocol/sdk";
 import {
   FolderPlus,
+  Image as ImageIcon,
   FileOutput,
   MessageSquareText,
   PanelRight,
@@ -19,6 +20,7 @@ import type {
   ChatMessage,
   ChatState,
 } from "../../chat/controller";
+import { isImageSelection } from "../../chat/transcript";
 import { formatError } from "../../utils/errors";
 import { getString, type MessageId } from "../../utils/locale";
 import type { AnnotationSource } from "../marginalia/annotation";
@@ -27,7 +29,12 @@ import { h, iconButton, lucideIcon } from "../ui/dom";
 import { createAnswer, type AnswerState } from "./answer";
 import { createAnswerSelection } from "./answer-selection";
 import { createComposer } from "./composer";
-import { createContextView, selectionSource } from "./context";
+import {
+  createContextView,
+  selectionSource,
+  imagePage,
+  imageThumbnail,
+} from "./context";
 import { thinkingOrb, writingIcon } from "./thinking-orb";
 import { ensureUIStyles } from "../ui/styles";
 import { createThinkingState } from "./thinking";
@@ -166,6 +173,7 @@ export function createChatView(
           context.consume(snapshot.selections),
         );
       },
+      attachPage: chat.library ? undefined : context.attachPage,
       stop: () => chat.stop(),
       selectAgent: (id) => chat.selectAgent(id),
       selectModel: (id) => chat.selectModel(id),
@@ -181,6 +189,7 @@ export function createChatView(
     },
     context.attachments,
   );
+  context.bindImageControls(composer.setImageState);
   const answerSelection = createAnswerSelection(transcript, (selection) => {
     context.attach(selection);
     composer.input.focus();
@@ -329,7 +338,7 @@ export function createChatView(
   workspace?.requests.append(permissionRequest, writeReview.element);
 
   type Mounted =
-    | { role: "user"; node: HTMLElement }
+    | { role: "user"; node: HTMLElement; message: ChatMessage }
     | {
         role: "assistant";
         node: HTMLElement;
@@ -346,8 +355,9 @@ export function createChatView(
   function mountMessage(message: ChatMessage): Mounted {
     if (message.role === "user") {
       const selections =
-        message.context?.selections.map((selection, index) =>
-          h(
+        message.context?.selections.map((selection, index) => {
+          const image = isImageSelection(selection);
+          return h(
             doc,
             "details",
             { class: "sap-sent-selection" },
@@ -355,10 +365,27 @@ export function createChatView(
               doc,
               "summary",
               {},
-              lucideIcon(doc, MessageSquareText, 13),
-              getString("context-selection-number", { number: index + 1 }),
+              lucideIcon(doc, image ? ImageIcon : MessageSquareText, 13),
+              image
+                ? imagePage(selection)
+                : getString("context-selection-number", { number: index + 1 }),
+              image && selection.imageOmitted
+                ? h(
+                    doc,
+                    "span",
+                    { class: "sap-image-omitted" },
+                    getString("context-image-omitted"),
+                  )
+                : null,
             ),
-            h(doc, "div", { class: "sap-sent-selection-text" }, selection.text),
+            image
+              ? imageThumbnail(doc, selection)
+              : h(
+                  doc,
+                  "div",
+                  { class: "sap-sent-selection-text" },
+                  selection.text,
+                ),
             h(
               doc,
               "div",
@@ -373,10 +400,11 @@ export function createChatView(
                   selection.comment,
                 )
               : null,
-          ),
-        ) ?? [];
+          );
+        }) ?? [];
       return {
         role: "user",
+        message,
         node: h(
           doc,
           "div",
@@ -511,6 +539,10 @@ export function createChatView(
         item = mountMessage(message);
         mounted.set(message.id, item);
         transcript.append(item.node);
+      } else if (item.role === "user" && item.message !== message) {
+        const next = mountMessage(message);
+        item.node.replaceWith(next.node);
+        mounted.set(message.id, next);
       }
       if (item.role === "assistant" && message.role === "assistant") {
         item.render(message, state, index === state.messages.length - 1);
@@ -566,6 +598,9 @@ export function createChatView(
     permissionDetails.textContent = permission?.details ?? "";
     permissionDetails.hidden = !permission?.details;
     renderTranscript(state);
+    context.setImageUnsupported(
+      state.connection === "connected" && !state.supportsImagePrompt,
+    );
     composer.render(state);
   }
 

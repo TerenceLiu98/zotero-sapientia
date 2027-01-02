@@ -1,5 +1,7 @@
 import { assert } from "chai";
 import { config } from "../../package.json";
+import { readActivePaper } from "../../src/context/paper";
+import { callPaperTool } from "../../src/context/paper-tools";
 import {
   canEditAnnotation,
   captureAnnotationSource,
@@ -9,6 +11,7 @@ import {
 } from "../../src/modules/marginalia/annotation";
 import { UserError } from "../../src/utils/errors";
 import { readerPdfViews } from "../../src/modules/marginalia/geometry";
+import { WriteApprovals } from "../../src/writes/approval";
 import { mainWindow, makePaper, until } from "../helpers";
 
 const samples = [
@@ -54,9 +57,9 @@ const checkpoint = () =>
   PathUtils.join(PathUtils.profileDir, "marginalia-restart.json");
 const marginaliaPref = `${config.prefsPrefix}.marginalia`;
 
-async function assertVisibleComment(
+async function withAnnotationsOpen(
   attachment: Zotero.Item,
-  annotation: Zotero.Item,
+  check: (doc: Document) => Promise<void>,
 ) {
   const enabled = Zotero.Prefs.get(marginaliaPref, true) === true;
   Zotero.Prefs.set(marginaliaPref, true, true);
@@ -79,21 +82,135 @@ async function assertVisibleComment(
       doc.querySelector<HTMLButtonElement>("#viewAnnotations");
     await until(annotationTab);
     annotationTab()!.click();
-    const comment = () =>
-      doc.querySelector<HTMLElement>(
-        `#annotations [data-sidebar-annotation-id="${annotation.key}"] .sap-marginalia-rendered-comment`,
-      );
-    await until(
-      () => comment()?.innerText.trim() === annotation.annotationComment,
-    );
+    await check(doc);
   } finally {
     host.Zotero_Tabs.close(reader.tabID);
     Zotero.Prefs.set(marginaliaPref, enabled, true);
   }
 }
 
+function renderedComment(doc: Document, key: string) {
+  return doc.querySelector<HTMLElement>(
+    `#annotations [data-sidebar-annotation-id="${key}"] .sap-marginalia-rendered-comment`,
+  );
+}
+
+async function assertVisibleComment(
+  attachment: Zotero.Item,
+  annotation: Zotero.Item,
+) {
+  await withAnnotationsOpen(attachment, async (doc) => {
+    await until(
+      () =>
+        renderedComment(doc, annotation.key)?.innerText.trim() ===
+        annotation.annotationComment,
+    );
+  });
+}
+
+const agentHighlight = {
+  page: 1,
+  quote: "Area of a square",
+  comment: "**Area** is $x^2$.",
+};
+
+async function approveAgentHighlight() {
+  const turn = {
+    paper: readActivePaper(),
+    signal: new AbortController().signal,
+  };
+  const permissions = { writeAllowed: () => true };
+  const writes = new WriteApprovals(permissions);
+  let approved = false;
+  writes.subscribe((review) => {
+    if (review?.phase !== "pending") return;
+    approved = true;
+    void writes.confirm(review.id);
+  });
+  const result = await callPaperTool(
+    "propose_zotero_write",
+    {
+      turnId: "marginalia",
+      operation: "create_annotation",
+      change: agentHighlight,
+    },
+    (id) => (id === "marginalia" ? turn : undefined),
+    writes.request,
+    permissions,
+  );
+  const { text } = result.content[0];
+  assert.notProperty(result, "isError", text);
+  assert.isTrue(approved, "The write must go through review.");
+  const { outcomes } = JSON.parse(text);
+  assert.equal(outcomes[0].status, "applied", text);
+  assert.isString(outcomes[0].annotationKey);
+  return outcomes[0].annotationKey as string;
+}
+
 describe("portable native annotations", function () {
   this.timeout(60000);
+
+  it("renders the approved agent highlight with Markdown, KaTeX and a connector across restarts", async () => {
+    const path = PathUtils.join(PathUtils.profileDir, "marginalia-agent.json");
+    const saved =
+      phase === "after"
+        ? ((await IOUtils.readJSON(path)) as {
+            libraryID: number;
+            attachmentKey: string;
+            annotationKey: string;
+          })
+        : undefined;
+    const attachment = saved
+      ? await Zotero.Items.getByLibraryAndKeyAsync(
+          saved.libraryID,
+          saved.attachmentKey,
+        )
+      : await makePaper(
+          PathUtils.profileDir,
+          "Agent highlight",
+          "marginalia-agent",
+          {
+            pages: [agentHighlight.quote],
+          },
+        );
+    if (!attachment) throw new Error("Missing agent highlight attachment.");
+    await withAnnotationsOpen(attachment, async (doc) => {
+      const key = saved ? saved.annotationKey : await approveAgentHighlight();
+      const mark = attachment.getAnnotations().find((item) => item.key === key);
+      if (!mark) throw new Error(`Missing agent highlight ${key}.`);
+      assert.isTrue(canEditAnnotation(mark));
+      assert.equal(mark.annotationType, "highlight");
+      assert.equal(mark.annotationText, agentHighlight.quote);
+      assert.equal(mark.annotationComment, agentHighlight.comment);
+      assert.equal(captureStoredAnnotation(mark)?.pageIndex, 0);
+      await until(() => renderedComment(doc, key));
+      const comment = renderedComment(doc, key)!;
+      assert.equal(comment.querySelector("strong")?.textContent, "Area");
+      assert.equal(
+        comment.querySelector(".katex annotation")?.textContent,
+        "x^2",
+      );
+      const connector = () =>
+        doc.querySelector(
+          `svg.sap-marginalia-connectors path[data-annotation-key="${key}"][d]`,
+        ) as unknown as SVGPathElement | null;
+      await until(connector);
+      const curve = connector()!;
+      assert.match(curve.getAttribute("d")!, /^M .+ C .+/);
+      assert.isAbove(curve.getTotalLength(), 0);
+      if (phase === "before") {
+        await IOUtils.writeJSON(
+          path,
+          {
+            libraryID: attachment.libraryID,
+            attachmentKey: attachment.key,
+            annotationKey: key,
+          },
+          { flush: true },
+        );
+      }
+    });
+  });
 
   if (phase === "after") {
     it("shows a saved native comment after restarting Zotero", async () => {

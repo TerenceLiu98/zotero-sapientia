@@ -30,16 +30,23 @@ import {
   metadataItemType,
 } from "../writes/metadata";
 import {
+  currentAttachment,
   describeAttachment,
   findTagItem,
   paperAttachments,
   paperIdentity,
   paperMetadata,
   pdfURI,
+  type AttachmentTarget,
   type PaperContext,
   type SelectedText,
   type TagItem,
 } from "./paper";
+import {
+  PdfImageError,
+  renderPdfImage,
+  type PdfImageOptions,
+} from "./pdf-image";
 import {
   isPersonalPaper,
   libraryCollectionsSchema,
@@ -67,16 +74,27 @@ const pdfArgs = z.strictObject({
   startPage: page.optional(),
   endPage: page.optional(),
 });
+export const pdfImageSchema = z.strictObject({
+  ...attachmentTarget,
+  page,
+  rect: z
+    .tuple([z.number(), z.number(), z.number(), z.number()])
+    .describe(
+      "Crop [x1, y1, x2, y2] in PDF points, measured from the bottom left.",
+    )
+    .optional(),
+  maxEdgePx: z.number().int().min(256).max(2048).optional(),
+  format: z.enum(["jpeg", "png"]).optional(),
+});
+export const pdfImageDescription =
+  "Render one physical PDF page (1-based) or a rect within it to inspect figures, formulas, or scans. Returns pageBox in PDF points and an image.";
 interface TargetArgs {
   turnId?: string;
   itemID?: number;
   itemKey?: string;
   libraryID?: number;
 }
-interface AttachmentArgs extends TargetArgs {
-  attachmentKey?: string;
-  attachmentID?: number;
-}
+type AttachmentArgs = TargetArgs & AttachmentTarget;
 interface PdfReadArgs extends AttachmentArgs {
   page?: number;
   startPage?: number;
@@ -123,6 +141,11 @@ const readers = {
       "Read PDF text for this turn. Pass page for one physical page (1-based), or startPage and endPage for an inclusive range. Omit all three for full text. Pass attachmentKey or attachmentID to select a PDF of the current paper.",
     schema: pdfArgs,
   },
+  read_pdf_page_image: {
+    material: "image",
+    description: pdfImageDescription,
+    schema: pdfImageSchema,
+  },
   read_paper_selection: {
     material: "selection",
     description: "Read the current PDF selection, if it still exists.",
@@ -149,7 +172,13 @@ const readers = {
   string,
   {
     material:
-      "metadata" | "pdf" | "selection" | "annotations" | "notes" | "tags";
+      | "metadata"
+      | "pdf"
+      | "image"
+      | "selection"
+      | "annotations"
+      | "notes"
+      | "tags";
     description: string;
     schema: z.ZodType;
   }
@@ -179,6 +208,7 @@ const libraryDescriptions = {
     "Read a personal-library paper's bibliographic metadata and PDF attachments. Pass itemType to look up editable fields and creator roles.",
   [READ_CURRENT_PAPER]:
     "Read PDF text from a personal-library paper. Pass page for one physical page (1-based), or startPage and endPage for a range. Omit all three for full text. Pass attachmentKey or attachmentID to select a PDF of the paper.",
+  read_pdf_page_image: pdfImageDescription,
   read_paper_selection:
     "Read the current PDF selection if it belongs to the specified personal-library paper.",
   read_paper_annotations:
@@ -186,6 +216,16 @@ const libraryDescriptions = {
   read_paper_notes: "Read a personal-library paper's child notes.",
   read_paper_tags: "Read a personal-library paper's tags.",
 };
+
+function writeDescription(library = false) {
+  const scope = library
+    ? "Propose up to 50 ordered changes to the personal Zotero library in operations[]. Only create_annotation also accepts the single operation form. Supply itemID or itemKey for every item operation. Include source evidence for metadata corrections, or report unresolved items when evidence conflicts or is insufficient."
+    : 'Request user approval to update Zotero bibliographic metadata, create or edit child notes, or add or remove tags. For a type change, use operation "update_metadata" with change { "itemType": "journalArticle" }. Use read_paper_metadata to find supported types, fields and creator roles.';
+  const pdf = library
+    ? "the item's first PDF"
+    : "the current paper's active PDF";
+  return `${scope} For create_annotation, supply change.page (1-based physical page). Use type highlight (default) or underline with an exact quote or rects in PDF points [x1, y1, x2, y2] from the bottom left, or type note with a comment. Disambiguate quotes with contextBefore, contextAfter or 1-based occurrence. Omit change.attachmentKey and change.attachmentID to use ${pdf}. Prefer Zotero colors yellow #ffd400, red #ff6666, green #5fb236, blue #2ea8e5, purple #a28ae5, magenta #e56eee, orange #f19837 or gray #aaaaaa. Wait for the result before reporting changes.`;
+}
 
 export function listPaperTools(options: PaperToolOptions = {}) {
   const readTool = (name: string, description: string, schema: z.ZodType) => ({
@@ -215,9 +255,7 @@ export function listPaperTools(options: PaperToolOptions = {}) {
         ...reads,
         {
           name: PROPOSE_ZOTERO_WRITE,
-          description: options.library
-            ? "Propose up to 50 ordered changes to the personal Zotero library. Use explicit item IDs or keys for item operations. Include source evidence for metadata corrections, or report unresolved items when evidence conflicts or is insufficient. Wait for the result before reporting changes."
-            : 'Request user approval to update Zotero bibliographic metadata, create or edit child notes, or add or remove tags. For a type change, use operation "update_metadata" with change { "itemType": "journalArticle" }. Use read_paper_metadata to find supported types, fields and creator roles. Wait for the result before reporting changes.',
+          description: writeDescription(options.library),
           inputSchema: options.library
             ? libraryWriteInputSchema
             : writeInputSchema,
@@ -292,27 +330,6 @@ function currentItem(paper: TagItem, args: TargetArgs) {
     return item;
 }
 
-export function currentAttachment(
-  item: Zotero.Item,
-  paper: PaperContext | undefined,
-  args: AttachmentArgs,
-) {
-  const { attachmentKey, attachmentID } = args;
-  return paperAttachments(item).find((attachment) => {
-    if (attachment.libraryID !== item.libraryID) return false;
-    if (attachmentKey === undefined && attachmentID === undefined)
-      return (
-        !paper ||
-        (attachment.id === paper.attachment?.itemID &&
-          attachment.key === paper.attachment.itemKey)
-      );
-    return (
-      (attachmentKey === undefined || attachment.key === attachmentKey) &&
-      (attachmentID === undefined || attachment.id === attachmentID)
-    );
-  });
-}
-
 export function annotationPage(position: string): number | undefined {
   try {
     const index: unknown = JSON.parse(position)?.pageIndex;
@@ -320,6 +337,37 @@ export function annotationPage(position: string): number | undefined {
       return index + 1;
   } catch {
     // Some annotations have no usable page position.
+  }
+}
+
+export async function readPdfImage(
+  attachment: Zotero.Item,
+  { page, rect, maxEdgePx, format }: PdfImageOptions,
+  authorized: () => boolean,
+  signal?: AbortSignal,
+) {
+  const denied = () => toolError("The PDF read is no longer authorized.");
+  if (!authorized()) return denied();
+  try {
+    const { data, ...metadata } = await renderPdfImage(
+      attachment,
+      { page, rect, maxEdgePx, format },
+      signal,
+    );
+    if (!authorized()) return denied();
+    return {
+      content: [
+        { type: "text", text: JSON.stringify(metadata) },
+        { type: "image", data, mimeType: metadata.mimeType },
+      ] as const,
+    };
+  } catch (error) {
+    if (!authorized()) return denied();
+    return toolError(
+      error instanceof PdfImageError
+        ? error.message
+        : "The PDF page could not be rendered. Check that the attachment is available locally and can be opened.",
+    );
   }
 }
 
@@ -380,7 +428,7 @@ export async function readPdf(
   const texts = await extractPages(numbers);
   if (!texts.some(Boolean))
     return toolError(
-      "The requested PDF pages contain no extractable text. Use an OCR tool for scanned pages.",
+      "The requested PDF pages contain no extractable text. Use read_pdf_page_image to inspect one scanned page at a time.",
     );
   const pages = numbers.map((number, index) => ({
     page: number,
@@ -515,7 +563,7 @@ export async function callPaperTool(
     const paper = turn.paper;
     const args = { turnId: parsed.data.turnId };
     const item = currentItem(paper, args);
-    const attachment = item && currentAttachment(item, paper, args);
+    const attachment = item && currentAttachment(item, paper);
     if (!isPersonalPaper(item) || !attachment)
       return toolError(
         "Open an attached PDF in My Library to update the Wiki.",
@@ -613,7 +661,7 @@ export async function callPaperTool(
         parsed.data,
         options.library ? undefined : turn.paper,
         options.library ? undefined : turn.tagItems,
-        options,
+        { ...options, signal: turn.signal },
       );
       if (!allowed()) return toolError("Zotero is in read-only mode.");
       if (!turnIsActive(turn, active(parsed.data.turnId)))
@@ -659,7 +707,9 @@ export async function callPaperTool(
   if (typeof name !== "string" || !Object.hasOwn(readers, name))
     return toolError("Unknown Zotero tool.");
   const reader = readers[name as keyof typeof readers];
-  const parsed = reader.schema.safeParse(input);
+  const image =
+    reader.material === "image" ? reader.schema.safeParse(input) : undefined;
+  const parsed = image ?? reader.schema.safeParse(input);
   if (!parsed.success)
     return toolError(
       `Invalid arguments for ${name}: ${z.prettifyError(parsed.error)}`,
@@ -756,7 +806,8 @@ export async function callPaperTool(
           ? toolResult(result)
           : toolError("No matching PDF belongs to the current paper.");
       }
-      const attachment = currentAttachment(item, paper, args);
+      const pdf: PdfReadArgs = args;
+      const attachment = currentAttachment(item, paper, pdf);
       if (!attachment)
         return toolError("No matching PDF belongs to the current paper.");
       const authorized = () => {
@@ -769,11 +820,13 @@ export async function callPaperTool(
           !!target &&
           (!options.library ||
             (isPersonalPaper(target) && target.key === item.key)) &&
-          currentAttachment(target, paper, args)?.id === attachment.id
+          currentAttachment(target, paper, pdf)?.id === attachment.id
         );
       };
+      if (image?.success)
+        return readPdfImage(attachment, image.data, authorized, turn.signal);
       try {
-        const result = await readPdf(attachment, args, authorized);
+        const result = await readPdf(attachment, pdf, authorized);
         if (authorized()) {
           if (!("pages" in result)) return result;
           turn.recordPdfRead?.(result.pages);

@@ -48,21 +48,27 @@ function historyPath() {
 }
 
 const context = z.object({
-  selections: z.array(
-    z.union([
-      z.object({ answerId: z.string(), text: z.string() }),
-      z.object({
-        text: z.string(),
-        itemTitle: z.string(),
-        itemKey: z.string(),
-        libraryID: z.number(),
-        attachmentKey: z.string(),
-        pageIndex: z.number().optional(),
-        pageLabel: z.string().optional(),
-        uri: z.string(),
-      }),
-    ]),
-  ),
+  // Keep image bytes in the live turn only, including during session restore.
+  selections: z
+    .array(
+      z.union([
+        z.object({ kind: z.literal("image") }),
+        z.object({ answerId: z.string(), text: z.string() }),
+        z.object({
+          text: z.string(),
+          itemTitle: z.string(),
+          itemKey: z.string(),
+          libraryID: z.number(),
+          attachmentKey: z.string(),
+          pageIndex: z.number().optional(),
+          pageLabel: z.string().optional(),
+          uri: z.string(),
+        }),
+      ]),
+    )
+    .transform((selections) =>
+      selections.filter((selection) => "text" in selection),
+    ),
 });
 
 const common = { id: z.string(), context: context.optional() };

@@ -5,7 +5,7 @@ import MarkdownIt from "markdown-it";
 import { h } from "./dom";
 
 export const PDF_LINK =
-  /^zotero:\/\/open-pdf\/(?:library|groups\/\d+)\/items\/[a-z0-9]+(?:\?page=[1-9]\d*)?$/i;
+  /^zotero:\/\/open-pdf\/(?:library|groups\/\d+)\/items\/[a-z0-9]+(?:\?page=[1-9]\d*(?:&annotation=[a-z0-9]+)?)?$/i;
 export const PDF_PAGE_LINK = /^#page=([1-9]\d*)$/;
 export const WEB_LINK = /^https?:\/\/[^\s/]+/i;
 const markdown = new MarkdownIt({ html: false, breaks: true })
@@ -55,4 +55,22 @@ export function markdownFragment(
   const template = h(doc, "template");
   template.innerHTML = markdown.render(text);
   return template.content;
+}
+
+export function annotationCommentFragment(doc: Document, text: string) {
+  const fragment = markdownFragment(doc, text);
+  for (const link of fragment.querySelectorAll("a[data-sap-href]")) {
+    const url = link.getAttribute("data-sap-href") ?? "";
+    link.removeAttribute("data-sap-href");
+    const pdf = PDF_LINK.test(url);
+    if (!pdf && !WEB_LINK.test(url)) continue;
+    link.setAttribute("href", url);
+    link.addEventListener("click", (event: Event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (pdf) Zotero.getMainWindow()?.ZoteroPane.loadURI(url);
+      else Zotero.launchURL(url);
+    });
+  }
+  return fragment;
 }

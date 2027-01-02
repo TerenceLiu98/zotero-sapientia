@@ -1,14 +1,17 @@
+import { invalidatePdfResources } from "../context/pdf-image";
 import { logError } from "../utils/log";
+import { saveAnnotation } from "./annotation";
 import { metadataMatches, setMetadata } from "./metadata";
 import {
   existingCollection,
   requireCollection,
+  resolveAnnotationAttachment,
   resolveItem,
   resolveNote,
   tagDeletionAllowed,
   writeAllowed,
   type ApprovedChange,
-  type WriteTarget,
+  type WriteOutcome,
 } from "./request";
 
 type TrackChanges = (item: Zotero.Item, ...fields: string[]) => void;
@@ -65,7 +68,10 @@ async function apply(
     ApprovedChange,
     {
       operation:
-        "create_collection" | "report_metadata_unresolved" | "update_wiki";
+        | "create_annotation"
+        | "create_collection"
+        | "report_metadata_unresolved"
+        | "update_wiki";
     }
   >,
   track: TrackChanges,
@@ -159,12 +165,37 @@ export async function applyWrite(
     writeAllowed?: () => boolean;
     tagDeletionAllowed?: () => boolean;
   },
-): Promise<{ target: WriteTarget; status: "applied" | "unchanged" } | null> {
-  return runItemTransaction(async (track) => {
+): Promise<
+  | (Pick<WriteOutcome, "target" | "annotationKey" | "uri"> & {
+      status: "applied" | "unchanged";
+    })
+  | null
+> {
+  return runItemTransaction(async (track, trackNew) => {
     if (signal.aborted) return null;
-    if (!(permissions?.writeAllowed ?? writeAllowed)())
-      throw new Error("Zotero is in read-only mode.");
+    const canWrite = permissions?.writeAllowed ?? writeAllowed;
+    if (!canWrite()) throw new Error("Zotero is in read-only mode.");
     const { target } = change;
+    if (change.operation === "create_annotation") {
+      const parent = await resolveItem(change.target);
+      const attachment = resolveAnnotationAttachment(parent, change.change);
+      if (
+        (await attachment.attachmentModificationTime) !==
+        change.change.fileModified
+      ) {
+        invalidatePdfResources(new Set([attachment.id]));
+        throw new Error(
+          "The PDF changed during review. Propose the annotation again.",
+        );
+      }
+      if (signal.aborted) return null;
+      if (!canWrite()) throw new Error("Zotero is in read-only mode.");
+      track(attachment, "childItems");
+      return {
+        target,
+        ...(await saveAnnotation(attachment, change.change, trackNew)),
+      };
+    }
     if (change.operation !== "create_collection") {
       const changed = await apply(
         change,

@@ -2,6 +2,7 @@ import { config } from "../package.json";
 import { secretValues } from "./agents/secrets";
 import { loadProfiles } from "./agents/store";
 import { ChatController } from "./chat/controller";
+import { disposePdfImageResources } from "./context/pdf-image";
 import { setMcpAgentDeps, systemMcpAgentDeps } from "./mcp/agents";
 import {
   createStandaloneMcpService,
@@ -207,6 +208,7 @@ export function createPlugin(): Plugin {
             () => {
               if (!appShutdown) release();
             },
+            disposePdfImageResources,
             () => chat.shutdown(),
             () => library.shutdown(),
             () => mcp.shutdown(removeMcpRegistrations),

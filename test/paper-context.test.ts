@@ -421,6 +421,101 @@ describe("paper context in the Zotero reader", function () {
     }
   });
 
+  it("opens the sidebar from an image annotation, deduplicates it and crops the PDF without a cache", async () => {
+    await reset();
+    const agent = await makeAgent("image annotation");
+    use(
+      agent.profile([
+        "--capabilities",
+        '{"promptCapabilities":{"image":true}}',
+      ]),
+    );
+    const pdf = await makePaper(agent.dir, "Annotated PDF", "annotation");
+    const annotation = new Zotero.Item("annotation");
+    annotation.libraryID = pdf.libraryID;
+    annotation.parentID = pdf.id;
+    annotation.annotationType = "image";
+    annotation.annotationPageLabel = "ii";
+    annotation.annotationColor = "#ffd400";
+    annotation.annotationSortIndex = "00001|000000|00000";
+    annotation.annotationPosition = JSON.stringify({
+      pageIndex: 1,
+      rects: [[100, 100, 200, 150]],
+    });
+    await annotation.saveTx();
+    const win = mainWindow();
+    const pane = win.document.getElementById(CHAT_PANE_ID) as XULElement;
+    const toggle = () =>
+      win.document
+        .getElementById(CHAT_TOGGLE_ID)!
+        .dispatchEvent(new win.Event("command"));
+    const images = () =>
+      pane.querySelectorAll<HTMLImageElement>(".sap-context-image img");
+    try {
+      const canvas = new win.OffscreenCanvas(80, 40);
+      await Zotero.Annotations.saveCacheImage(
+        annotation,
+        await canvas.convertToBlob(),
+      );
+      await Zotero.Reader.open(pdf.id);
+      const reader = Zotero.Reader.getByTabID(win.Zotero_Tabs.selectedID)!;
+      await until(
+        () =>
+          reader._internalReader?._state?.primaryViewStats?.pagesCount === 2,
+      );
+      if (!pane.hidden) toggle();
+
+      function menu(key: string) {
+        const commands: { label: string; onCommand(): void }[] = [];
+        const dispatch = Zotero.Reader as unknown as {
+          _dispatchEvent(event: object): void;
+        };
+        dispatch._dispatchEvent({
+          type: "createAnnotationContextMenu",
+          reader,
+          doc: win.document,
+          params: { ids: [key], currentID: key, x: 0, y: 0 },
+          append: (command: (typeof commands)[number]) =>
+            commands.push(command),
+        });
+        return commands;
+      }
+      assert.isEmpty(menu(pdf.key));
+      const commands = menu(annotation.key);
+      assert.lengthOf(commands, 1);
+      assert.equal(commands[0].label, "Add to Sapientia chat");
+      commands[0].onCommand();
+      await until(() => !pane.hidden && images()[0]?.naturalWidth === 80);
+      assert.equal(images()[0].naturalHeight, 40);
+      assert.include(images()[0].alt, "Annotated PDF");
+      assert.include(images()[0].alt, "ii");
+      toggle();
+      commands[0].onCommand();
+      await until(
+        () => !pane.querySelector('.sap-composer-image[aria-busy="true"]'),
+      );
+      assert.lengthOf(images(), 1);
+      assert.isFalse(pane.hidden);
+      assert.equal(win.document.activeElement, pane.querySelector("textarea"));
+      pane.querySelector<HTMLButtonElement>(".sap-context-remove")!.click();
+      assert.isEmpty(images());
+
+      await Zotero.Annotations.removeCacheImage(annotation);
+      menu(annotation.key)[0].onCommand();
+      await until(() => images()[0]?.naturalWidth === 250);
+      assert.equal(images()[0].naturalHeight, 125);
+      assert.include(images()[0].alt, "ii");
+      assert.lengthOf(images(), 1);
+    } finally {
+      pane.querySelector<HTMLButtonElement>(".sap-context-remove")?.click();
+      const tab = win.Zotero_Tabs.getTabIDByItemID(pdf.id);
+      if (tab) win.Zotero_Tabs.close(tab);
+      if (!pane.hidden) toggle();
+      await annotation.eraseTx();
+      await reset();
+    }
+  });
+
   it("sends explicit selections and keeps a page citation bound to the original PDF", async function () {
     await reset();
     const agent = await makeAgent("reader context");

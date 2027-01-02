@@ -3,6 +3,7 @@ import {
   captureAnnotationSource,
   type AnnotationSource,
 } from "../modules/marginalia/annotation";
+import { getString } from "../utils/locale";
 
 export interface PaperAttachment {
   itemID: number;
@@ -10,6 +11,11 @@ export interface PaperAttachment {
   uri: string;
   pageIndex?: number;
   pageLabel?: string;
+}
+
+export interface AttachmentTarget {
+  attachmentKey?: string;
+  attachmentID?: number;
 }
 
 export interface PaperContext {
@@ -74,6 +80,26 @@ export function paperAttachments(item: Zotero.Item): Zotero.Item[] {
   return Zotero.Items.get(item.getAttachments()).filter(
     (attachment) => !attachment.deleted && attachment.isPDFAttachment(),
   );
+}
+
+export function currentAttachment(
+  item: Zotero.Item,
+  paper: PaperContext | undefined,
+  { attachmentKey, attachmentID }: AttachmentTarget = {},
+) {
+  return paperAttachments(item).find((attachment) => {
+    if (attachment.libraryID !== item.libraryID) return false;
+    if (attachmentKey === undefined && attachmentID === undefined)
+      return (
+        !paper ||
+        (attachment.id === paper.attachment?.itemID &&
+          attachment.key === paper.attachment.itemKey)
+      );
+    return (
+      (attachmentKey === undefined || attachment.key === attachmentKey) &&
+      (attachmentID === undefined || attachment.id === attachmentID)
+    );
+  });
 }
 
 export function describeAttachment(attachment: Zotero.Item): PaperAttachment {
@@ -246,12 +272,29 @@ export function readActivePaper(): PaperContext | undefined {
   return window ? readWindowPaper(window) : undefined;
 }
 
+export function isPdfImageTarget(
+  attachment: Zotero.Item,
+  annotation?: Zotero.Item,
+) {
+  return (
+    attachment.isPDFAttachment() &&
+    !attachment.deleted &&
+    !attachment.parentItem?.deleted &&
+    (!annotation ||
+      (annotation.isAnnotation() &&
+        annotation.annotationType === "image" &&
+        !annotation.deleted &&
+        annotation.parentID === attachment.id))
+  );
+}
+
 export function createPaperContext(
   window: Window,
   onChange: () => void,
   onAttach: (selection: SelectedText, source?: AnnotationSource) => void,
   addToChatLabel: string,
   annotationActions = false,
+  onImage?: (attachment: Zotero.Item, annotation: Zotero.Item) => void,
 ) {
   let timer: number | undefined;
   let disposed = false;
@@ -328,6 +371,36 @@ export function createPaperContext(
     refresh();
   };
 
+  const onAnnotationMenu: _ZoteroTypes.Reader.EventHandler<
+    "createAnnotationContextMenu"
+  > = ({ reader, params, append }) => {
+    const attachment = reader._item;
+    if (!attachment || params.ids.length !== 1) return;
+    const [key] = params.ids;
+    function resolve() {
+      if (
+        disposed ||
+        reader !== activeReader(window) ||
+        reader._item !== attachment
+      )
+        return;
+      const annotation = Zotero.Items.getByLibraryAndKey(
+        attachment.libraryID,
+        key,
+      );
+      if (annotation && isPdfImageTarget(attachment, annotation))
+        return annotation;
+    }
+    if (!resolve()) return;
+    append({
+      label: getString("context-add-image"),
+      onCommand() {
+        const annotation = resolve();
+        if (annotation) onImage?.(attachment, annotation);
+      },
+    });
+  };
+
   const notifier = Zotero.Notifier.registerObserver(
     { notify: refresh },
     ["tab", "item"],
@@ -338,6 +411,12 @@ export function createPaperContext(
     onPopup,
     config.addonID,
   );
+  if (onImage)
+    Zotero.Reader.registerEventListener(
+      "createAnnotationContextMenu",
+      onAnnotationMenu,
+      config.addonID,
+    );
   for (const el of listeners) el?.addEventListener("select", refresh);
 
   function setVisible(visible: boolean) {
@@ -358,6 +437,11 @@ export function createPaperContext(
     for (const el of listeners) el?.removeEventListener("select", refresh);
     Zotero.Notifier.unregisterObserver(notifier);
     Zotero.Reader.unregisterEventListener("renderTextSelectionPopup", onPopup);
+    if (onImage)
+      Zotero.Reader.unregisterEventListener(
+        "createAnnotationContextMenu",
+        onAnnotationMenu,
+      );
   }
 
   return {

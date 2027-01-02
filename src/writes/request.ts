@@ -6,11 +6,18 @@ import {
   resolveLibraryPaper,
 } from "../context/library";
 import {
+  currentAttachment,
   findTagItem,
   paperIdentity,
+  type AttachmentTarget,
   type PaperContext,
   type TagItem,
 } from "../context/paper";
+import {
+  createAnnotationChangeSchema,
+  prepareAnnotation,
+  type ApprovedAnnotationChange,
+} from "./annotation";
 import {
   copyMetadata,
   metadataSchema,
@@ -51,6 +58,11 @@ const turnId = z
 const html = z.string().min(1);
 const noteKey = z.string().min(1);
 const tags = z.array(z.string().trim().normalize().min(1)).min(1).max(100);
+const annotationOperation = z.strictObject({
+  ...itemIdentifier,
+  operation: z.literal("create_annotation"),
+  change: createAnnotationChangeSchema,
+});
 const noteAndTagSchemas = [
   z.strictObject({
     ...itemIdentifier,
@@ -75,6 +87,7 @@ const noteAndTagSchemas = [
 ] as const;
 const operationSchemas = [
   ...noteAndTagSchemas,
+  annotationOperation,
   z.strictObject({
     ...itemIdentifier,
     operation: z.literal("update_metadata"),
@@ -108,6 +121,11 @@ export const writeInputSchema = z.toJSONSchema(
       ),
     change: z
       .strictObject({
+        ...createAnnotationChangeSchema.shape,
+        // Annotation defaults do not apply to other single-operation changes.
+        type: createAnnotationChangeSchema.shape.type.unwrap().optional(),
+        color: createAnnotationChangeSchema.shape.color.unwrap().optional(),
+        page: createAnnotationChangeSchema.shape.page.optional(),
         html: html.optional(),
         noteKey: noteKey.optional(),
         tags: tags.optional(),
@@ -115,7 +133,7 @@ export const writeInputSchema = z.toJSONSchema(
       })
       .optional()
       .describe(
-        "Use html for create_note, noteKey and html for edit_note, tags for add_tags and delete_tags, or itemType, fields, and/or creators for update_metadata.",
+        "Use page and either quote or rects for highlights and underlines, or page and comment for PDF notes. Use html for create_note, noteKey and html for edit_note, tags for add_tags and delete_tags, or itemType, fields, and/or creators for update_metadata.",
       ),
   }),
   { target: "draft-7", io: "input" },
@@ -132,8 +150,13 @@ const evidence = z
   .max(10);
 const collectionKey = z.string().trim().min(1);
 const collectionMembership = z.strictObject({ collectionKey });
+const libraryAnnotation = annotationOperation.refine(
+  ({ itemID, itemKey }) => itemID !== undefined || itemKey !== undefined,
+  "Supply an itemID or itemKey for the paper to annotate.",
+);
 const libraryOperationSchemas = [
   ...noteAndTagSchemas,
+  libraryAnnotation,
   z.strictObject({
     ...itemIdentifier,
     operation: z.literal("update_metadata"),
@@ -178,14 +201,17 @@ const libraryOperations = z
   .describe(
     "Ordered batch for the personal library. Supply an explicit itemID or itemKey for every item operation. Include evidence for metadata corrections, or report_metadata_unresolved when evidence conflicts or is insufficient.",
   );
-export const libraryWriteSchema = z.strictObject({
-  turnId,
-  operations: libraryOperations,
-});
-export const libraryWriteInputSchema = z.toJSONSchema(libraryWriteSchema, {
-  target: "draft-7",
-  io: "input",
-});
+export const libraryWriteSchema = z.union([
+  z.strictObject({ turnId, operations: libraryOperations }),
+  libraryAnnotation.safeExtend({ turnId }),
+]);
+export const libraryWriteInputSchema = z.toJSONSchema(
+  annotationOperation.partial().extend({
+    turnId,
+    operations: libraryOperations.optional(),
+  }),
+  { target: "draft-7", io: "input" },
+);
 
 export type ItemIdentity = Pick<
   PaperContext,
@@ -203,9 +229,16 @@ export type WriteTarget =
       itemKey?: never;
     };
 type ItemChange = (
-  | (Change<Exclude<Operation, { operation: "update_metadata" }>> & {
+  | (Change<
+      Exclude<Operation, { operation: "update_metadata" | "create_annotation" }>
+    > & {
       note?: { title: string; previousHTML: string };
     })
+  | {
+      operation: "create_annotation";
+      change: ApprovedAnnotationChange;
+      note?: never;
+    }
   | {
       operation: "update_metadata";
       change: MetadataChange & { evidence?: z.infer<typeof evidence> };
@@ -253,6 +286,8 @@ export type WriteOutcome = {
   status: "applied" | "unchanged" | "failed" | "cancelled" | "unresolved";
   target: WriteTarget;
   operation: ApprovedChange["operation"];
+  annotationKey?: string;
+  uri?: string;
   error?: string;
   reason?: string;
 };
@@ -297,6 +332,23 @@ export async function resolveNote(
   return note;
 }
 
+export function resolveAnnotationAttachment(
+  parent: Zotero.Item,
+  change: AttachmentTarget,
+  paper?: PaperContext,
+): Zotero.Item {
+  const attachment = currentAttachment(parent, paper, change);
+  if (
+    !attachment ||
+    attachment.parentID !== parent.id ||
+    !attachment.isEditable()
+  )
+    throw new Error(
+      "The target PDF is not available for editing on this paper.",
+    );
+  return attachment;
+}
+
 export function parseNoteHTML(
   src: string,
   container: HTMLElement,
@@ -330,12 +382,17 @@ export async function prepareWrite(
   request: z.infer<typeof writeSchema> | z.infer<typeof libraryWriteSchema>,
   paper?: PaperContext,
   tagItems?: readonly TagItem[],
-  scope?: { library?: boolean; tagDeletionAllowed?: () => boolean },
+  scope?: {
+    library?: boolean;
+    tagDeletionAllowed?: () => boolean;
+    signal?: AbortSignal;
+  },
 ): Promise<WriteProposal> {
   const current = paper && (await resolveItem(paper));
   if (!scope?.library && !current && !tagItems?.length)
     throw new Error("The write proposal requires paper context.");
   const operations: ApprovedChange[] = [];
+  const previewAnnotations: ApprovedAnnotationChange[] = [];
   const previewMetadata = new Map<number, Zotero.Item>();
   const previewNotes = new Map<number, Zotero.Item>();
   const previewTags = new Map<number, Set<string>>();
@@ -391,6 +448,12 @@ export async function prepareWrite(
         throw new Error(
           "Write targets must belong to the current paper's library.",
         );
+      if (
+        operation.operation === "create_annotation" &&
+        ((itemID ?? current.id) !== current.id ||
+          (itemKey ?? current.key) !== current.key)
+      )
+        throw new Error("Annotations must target the current paper.");
       item =
         itemID !== undefined
           ? await Zotero.Items.getAsync(itemID)
@@ -417,6 +480,22 @@ export async function prepareWrite(
       );
     const target = { ...paperIdentity(item), title: item.getDisplayTitle() };
     switch (operation.operation) {
+      case "create_annotation": {
+        const attachment = resolveAnnotationAttachment(
+          item,
+          operation.change,
+          scope?.library ? undefined : paper,
+        );
+        const change = await prepareAnnotation(
+          attachment,
+          operation.change,
+          previewAnnotations,
+          scope?.signal,
+        );
+        previewAnnotations.push(change);
+        operations.push({ target, operation: operation.operation, change });
+        break;
+      }
       case "add_to_collection":
       case "remove_from_collection": {
         if (!scope?.library)
