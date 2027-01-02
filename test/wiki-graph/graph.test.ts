@@ -17,7 +17,9 @@ describe("Wiki concept network", () => {
       "http://www.w3.org/1999/xhtml",
       "canvas",
     ) as HTMLCanvasElement;
-    const supportsWebGL = !!probe.getContext("webgl2");
+    const gl = probe.getContext("webgl2") as WebGL2RenderingContext | null;
+    const supportsWebGL = !!gl;
+    gl?.getExtension("WEBGL_lose_context")?.loseContext();
     let fallback = false;
     const view = createWikiGraph(
       mount,

@@ -281,11 +281,27 @@ describe("Reader marginals", function () {
         const next = connector()?.getAttribute("d");
         return next && next !== beforeRotation;
       });
-      app.rotatePages(-90);
-      await waitFor("the original page orientation", () => {
-        const mark = projectPdfMark(view, position);
-        return mark && mark.right - mark.left > mark.bottom - mark.top;
-      });
+      // Wait for PDF.js to repaint after rotation before changing pages.
+      const bus = app.eventBus!;
+      let painted = false;
+      const renderedPage = (event: {
+        pageNumber: number;
+        cssTransform: boolean;
+      }) => {
+        if (event.pageNumber === 1 && !event.cssTransform) painted = true;
+      };
+      bus.on("pagerendered", renderedPage);
+      try {
+        app.rotatePages(-90);
+        await waitFor("the original page orientation", () => {
+          const mark = projectPdfMark(view, position);
+          return (
+            painted && mark && mark.right - mark.left > mark.bottom - mark.top
+          );
+        });
+      } finally {
+        bus.off("pagerendered", renderedPage);
+      }
       viewer.currentPageNumber = 2;
       await waitFor(
         "first-page connectors to leave view when reading page two",
@@ -313,11 +329,26 @@ describe("Reader marginals", function () {
         connector(),
       );
 
-      Zotero.Prefs.set(pref, false, true);
-      await waitFor(
-        "the native card to return to its original display",
-        () => !preview() && !connector(),
-      );
+      const off = bus.off;
+      let detached = 0;
+      try {
+        bus.off = (...args) => {
+          if (++detached === 1) throw new TypeError("can't access dead object");
+          off.call(bus, ...args);
+        };
+        Zotero.Prefs.set(pref, false, true);
+        await waitFor(
+          "the native card to return to its original display",
+          () => !preview() && !connector(),
+        );
+        assert.isAbove(
+          detached,
+          1,
+          "cleanup continues after a dead event listener",
+        );
+      } finally {
+        bus.off = off;
+      }
       assert.notEqual(win.getComputedStyle(nativeQuote()!)?.display, "none");
       assert.exists(
         row(highlight)?.querySelector(

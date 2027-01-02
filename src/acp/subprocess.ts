@@ -132,31 +132,17 @@ export async function runCommand({
 export async function runHelper(
   command: string,
   args: string[],
-  environment: Record<string, string>,
+  env: Record<string, string>,
+  timeoutMs = 3000,
 ): Promise<string> {
   try {
-    const proc = await subprocess().call({
+    const { stdout, timedOut } = await runCommand({
       command,
-      arguments: args,
-      environment,
-      stderr: "ignore",
+      args,
+      env,
+      timeoutMs,
     });
-    const read = async () => {
-      let output = "";
-      for (let chunk; (chunk = await proc.stdout.readString());) {
-        output += chunk;
-      }
-      await proc.wait();
-      return output;
-    };
-    const result = await Promise.race([
-      read(),
-      Zotero.Promise.delay(500).then(() => null),
-    ]);
-    if (result === null) {
-      void proc.kill(0).catch(() => {});
-    }
-    return result ?? "";
+    return timedOut ? "" : stdout;
   } catch {
     return "";
   }

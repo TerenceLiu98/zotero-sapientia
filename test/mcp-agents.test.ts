@@ -179,40 +179,65 @@ describe("external MCP agent registration", function () {
     assert.include(await IOUtils.readUTF8(jsoncPath), "keep this comment");
     assert.include(await IOUtils.readUTF8(jsoncPath), MCP_SERVER_NAME);
     assert.deepEqual(await jsoncFake.lines(), []);
-
-    const linkFake = await makeFakeAgents();
-    await IOUtils.makeDirectory(
-      PathUtils.join(linkFake.home, ".config", "opencode"),
-      { ignoreExisting: true },
-    );
-    const target = PathUtils.join(linkFake.root, "real-opencode.json");
-    await IOUtils.writeUTF8(
-      target,
-      JSON.stringify({
-        mcp: {
-          servers: { [MCP_SERVER_NAME]: { type: "remote", url: SERVER_URL } },
-        },
-      }),
-    );
-    const linkPath = openCodeConfigPath(linkFake);
-    const { Subprocess } = ChromeUtils.importESModule(
-      "resource://gre/modules/Subprocess.sys.mjs",
-    );
-    const createLink = await Subprocess.call({
-      command: "/bin/ln",
-      arguments: ["-s", target, linkPath],
-      stderr: "ignore",
-    });
-    assert.equal((await createLink.wait()).exitCode, 0);
-    assert.isTrue(Zotero.File.pathToFile(linkPath).isSymlink());
-    assert.isTrue((await removeMcpAgent("opencode", linkFake.deps)).ok);
-    assert.isTrue(
-      Zotero.File.pathToFile(linkPath).isSymlink(),
-      "the symlink is preserved",
-    );
-    const linked = JSON.parse(await IOUtils.readUTF8(target));
-    assert.notProperty(linked.mcp.servers, MCP_SERVER_NAME);
   });
+
+  it("cleans strict OpenCode JSON even when a sibling requires manual removal", async function () {
+    const fake = await makeFakeAgents();
+    const config = JSON.stringify({
+      mcp: { servers: { [MCP_SERVER_NAME]: {} } },
+    });
+    const path = await writeOpenCodeConfig(fake, config);
+    const commented = `// keep this comment\n${config}`;
+    const jsonc = await writeOpenCodeConfig(fake, commented, "opencode.jsonc");
+    const result = await removeMcpAgent("opencode", fake.deps);
+    assert.equal(!result.ok && result.error, "manual");
+    assert.equal(await IOUtils.readUTF8(jsonc), commented);
+    assert.notInclude(await IOUtils.readUTF8(path), MCP_SERVER_NAME);
+  });
+
+  it("reports an unreadable OpenCode file and still cleans its sibling", async function () {
+    const fake = await makeFakeAgents();
+    const path = await writeOpenCodeConfig(fake, "{}");
+    const sibling = await writeOpenCodeConfig(
+      fake,
+      JSON.stringify({ mcp: { servers: { [MCP_SERVER_NAME]: {} } } }),
+      "opencode.jsonc",
+    );
+    await IOUtils.setPermissions(path, 0);
+    try {
+      const result = await removeMcpAgent("opencode", fake.deps);
+      assert.equal(!result.ok && result.error, "failed");
+      assert.isNotEmpty(!result.ok && result.detail);
+      assert.notInclude(await IOUtils.readUTF8(sibling), MCP_SERVER_NAME);
+    } finally {
+      await IOUtils.setPermissions(path, 0o600);
+    }
+  });
+
+  for (const relative of [false, true]) {
+    it(`preserves an ${relative ? "upward relative" : "absolute"} OpenCode symlink`, async function () {
+      const fake = await makeFakeAgents();
+      const target = await writeOpenCodeConfig(
+        fake,
+        JSON.stringify({ mcp: { servers: { [MCP_SERVER_NAME]: {} } } }),
+        "real-opencode.json",
+      );
+      const linkPath = openCodeConfigPath(fake);
+      assert.isTrue(
+        Zotero.File.createSymlink(
+          relative ? "../opencode/real-opencode.json" : target,
+          linkPath,
+        ),
+      );
+      assert.isTrue((await removeMcpAgent("opencode", fake.deps)).ok);
+      assert.isTrue(
+        Zotero.File.pathToFile(linkPath).isSymlink(),
+        "the symlink is preserved",
+      );
+      const linked = JSON.parse(await IOUtils.readUTF8(target));
+      assert.notProperty(linked.mcp.servers, MCP_SERVER_NAME);
+    });
+  }
 
   it("isolates failures and command timeouts between agents", async function () {
     const fake = await makeFakeAgents({ fail: ["codex"] });

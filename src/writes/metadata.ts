@@ -84,6 +84,18 @@ function convertType(item: Zotero.Item, itemTypeID: number) {
   item.setType(itemTypeID);
 }
 
+export function copyMetadata(
+  item: Zotero.Item,
+  creators = item.getCreatorsJSON(),
+) {
+  const draft = new Zotero.Item();
+  draft.setType(item.itemTypeID);
+  for (const field of metadataFieldNames(item.itemTypeID))
+    draft.setField(field, item.getField(field, true));
+  draft.setCreators(creators);
+  return draft;
+}
+
 export function prepareMetadata(
   item: Zotero.Item,
   input: z.infer<typeof metadataSchema>,
@@ -99,16 +111,13 @@ export function prepareMetadata(
     );
   const targetTypeID = type?.id ?? itemTypeID;
   const changesType = targetTypeID !== itemTypeID;
-  const draft = new Zotero.Item();
-  draft.setType(itemTypeID);
   const originalCreators =
     input.creators || changesType ? item.getCreatorsJSON() : undefined;
-  if (changesType) {
-    for (const field of metadataFieldNames(itemTypeID))
-      draft.setField(field, item.getField(field, true));
-    draft.setCreators(originalCreators!);
-    convertType(draft, targetTypeID);
-  }
+  const draft = changesType
+    ? copyMetadata(item, originalCreators)
+    : new Zotero.Item();
+  if (changesType) convertType(draft, targetTypeID);
+  else draft.setType(itemTypeID);
   const seen = new Set<string>();
 
   for (const [name, value] of Object.entries(input.fields ?? {})) {

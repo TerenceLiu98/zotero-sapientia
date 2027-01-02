@@ -112,6 +112,15 @@ describe("an agent profile", () => {
   });
 
   describe("saved in the preferences", () => {
+    it("keeps valid agents on both sides of a malformed profile", async () => {
+      const agent = await makeAgent("mixed profiles");
+      const first = agent.profile();
+      const last = agent.profile([], { id: "last" });
+      saveProfiles([first, agent.profile([], { command: "" }), last]);
+
+      assert.deepEqual(loadProfiles(), [first, last]);
+    });
+
     it("reads the agents and the default selection back from preferences", async () => {
       const agent = await makeAgent("saved");
       const profile = agent.profile(["--note", "two words"]);
@@ -134,6 +143,29 @@ describe("an agent profile", () => {
   });
 
   describe("credentials", () => {
+    it("extracts compound credential flags and overrides without masking ordinary options", () => {
+      assert.deepEqual(
+        secretValues({
+          args: [
+            "--openai_api_key=sk-one",
+            "--api_token",
+            "sk-two",
+            "--provider.api_key=sk-three",
+            "-c",
+            "openai_api_key=sk-four",
+            "--max_tokens=4096",
+            "--tokenizer",
+            "default",
+            "model.name=small",
+            "key",
+            "list",
+          ],
+          env: {},
+        }),
+        ["sk-one", "sk-two", "sk-three", "sk-four"],
+      );
+    });
+
     it("are every environment value and every argument that passes one", () => {
       assert.deepEqual(
         secretValues({

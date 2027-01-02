@@ -261,8 +261,9 @@ describe("the sidebar", function () {
   it("renders Markdown, PDF citations, and a copy action on a finished answer", async function () {
     const ui = mount();
     use(agent.profile());
+    const pdf = "zotero://open-pdf/library/items/ABCD1234";
     await ui.chat.send(
-      "echo:**Result** [p. 3](zotero://open-pdf/library/items/ABCD1234?page=3) <img src=x> [blocked](zotero://debug/)",
+      `echo:**Result** [p. 3](${pdf}?page=3) [PDF](${pdf}) [unsafe](${pdf}?page=9007199254740992) [zero](${pdf}?page=0) <img src=x> [blocked](zotero://debug/)`,
     );
 
     const view = ui.view.element;
@@ -270,11 +271,12 @@ describe("the sidebar", function () {
       view.querySelector(".sap-answer-text strong")?.textContent,
       "Result",
     );
-    assert.equal(
-      view.querySelector(".sap-citation")?.getAttribute("href"),
-      "zotero://open-pdf/library/items/ABCD1234?page=3",
+    assert.deepEqual(
+      Array.from<HTMLAnchorElement>(
+        view.querySelectorAll(".sap-answer-text a"),
+      ).map((link) => link.getAttribute("href")),
+      [`${pdf}?page=3`, pdf],
     );
-    assert.lengthOf(view.querySelectorAll(".sap-answer-text a"), 1);
     const citation = view.querySelector<HTMLAnchorElement>(".sap-citation")!;
     assert.equal(citation.textContent, "1");
     citation.click();

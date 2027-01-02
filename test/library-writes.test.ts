@@ -26,7 +26,7 @@ function prepare(...operations: unknown[]) {
 }
 
 describe("Library Agent writes", function () {
-  it("finishes reviews and accepts another request after a listener throws", async () => {
+  it("isolates listener failures at subscription and every review phase", async () => {
     const item = await paper("Review listener target");
     const proposal = await prepare({
       operation: "add_tags",
@@ -34,8 +34,10 @@ describe("Library Agent writes", function () {
       change: { tags: ["Reviewed"] },
     });
     const writes = new WriteApprovals({ writeAllowed: () => true });
-    writes.subscribe((review) => {
-      if (review?.phase === "running") throw new Error("Review render failed");
+    const phases = new Set<string>();
+    const unsubscribe = writes.subscribe((review) => {
+      phases.add(review?.phase ?? "initial");
+      throw new Error("Review render failed");
     });
     let id = 0;
     writes.subscribe((review) => {
@@ -48,6 +50,150 @@ describe("Library Agent writes", function () {
     const second = writes.request(proposal, signal);
     writes.cancel(id);
     assert.equal((await second)?.status, "cancelled");
+    assert.sameMembers(
+      [...phases],
+      ["initial", "pending", "running", "completed", "cancelled"],
+    );
+    unsubscribe();
+    phases.clear();
+    const third = writes.request(proposal, signal);
+    writes.cancel(id);
+    assert.equal((await third)?.status, "cancelled");
+    assert.isEmpty(phases);
+  });
+
+  it("accepts another request when the direct permission check throws", async () => {
+    const item = await paper("Permission target");
+    const proposal = await prepare({
+      operation: "add_tags",
+      itemID: item.id,
+      change: { tags: ["Approved"] },
+    });
+    const failure = new Error("Permission check failed");
+    let fail = true;
+    const writes = new WriteApprovals({
+      writeAllowed: () => true,
+      direct: () => {
+        if (fail) throw failure;
+        return true;
+      },
+    });
+    const signal = new AbortController().signal;
+    assert.strictEqual(
+      await writes.request(proposal, signal).catch((e) => e),
+      failure,
+    );
+    assert.isFalse(item.hasTag("Approved"));
+    fail = false;
+    const retry = await writes.request(proposal, signal);
+    assert.equal(retry?.status, "completed");
+    assert.isTrue(item.hasTag("Approved"));
+  });
+
+  it("finishes once when a permission check aborts or throws during confirmation", async () => {
+    const item = await paper("Reentrant review");
+    const proposal = await prepare({
+      operation: "add_tags",
+      itemID: item.id,
+      change: { tags: ["Cancelled"] },
+    });
+    const controller = new AbortController();
+    let checking = false;
+    const writes = new WriteApprovals({
+      writeAllowed: () => {
+        if (checking) {
+          if (controller.signal.aborted)
+            throw new Error("Permission unavailable");
+          controller.abort();
+        }
+        return true;
+      },
+    });
+    let id = 0;
+    const phases: string[] = [];
+    writes.subscribe((review) => {
+      if (!review) return;
+      id = review.id;
+      phases.push(review.phase);
+    });
+    for (const signal of [controller.signal, new AbortController().signal]) {
+      phases.length = 0;
+      checking = false;
+      const result = writes.request(proposal, signal);
+      checking = true;
+      await writes.confirm(id);
+      assert.equal((await result)?.status, "cancelled");
+      assert.deepEqual(phases, ["pending", "cancelled"]);
+    }
+    assert.isFalse(item.hasTag("Cancelled"));
+  });
+
+  it("chains overlapping metadata updates across an item type conversion", async () => {
+    const item = await paper("Original title");
+    const creators = [
+      { creatorType: "author" as const, firstName: "Ada", lastName: "Bell" },
+    ];
+    const update = (change: object) => ({
+      operation: "update_metadata",
+      itemID: item.id,
+      change: { ...change, evidence: [source] },
+    });
+    const proposal = await prepare(
+      update({ fields: { title: "First edit" }, creators }),
+      update({ itemType: "bookSection", fields: { title: "Second edit" } }),
+      update({
+        fields: { title: "Final title", bookTitle: "Collected works" },
+      }),
+    );
+    assert.equal(item.getField("title"), "Original title");
+    assert.isEmpty(item.getCreatorsJSON());
+    assert.equal(item.itemTypeID, Zotero.ItemTypes.getID("journalArticle"));
+    const writes = new WriteApprovals({
+      writeAllowed: () => true,
+      direct: () => true,
+    });
+    const result = await writes.request(proposal, new AbortController().signal);
+    assert.deepEqual(
+      result?.outcomes.map(({ status }) => status),
+      ["applied", "applied", "applied"],
+    );
+    assert.equal(item.itemTypeID, Zotero.ItemTypes.getID("bookSection"));
+    assert.equal(item.getField("title"), "Final title");
+    assert.deepEqual(item.getCreatorsJSON(), creators);
+    assert.equal(item.getField("bookTitle"), "Collected works");
+  });
+
+  it("previews and applies edits against the preceding sanitized note", async () => {
+    const item = await paper("Note target");
+    const note = new Zotero.Item("note");
+    note.libraryID = item.libraryID;
+    note.parentID = item.id;
+    note.setNote("<p>Original</p>");
+    await note.saveTx();
+    const edit = (html: string) => ({
+      operation: "edit_note",
+      itemID: item.id,
+      change: { noteKey: note.key, html },
+    });
+    const proposal = await prepare(
+      edit('<p onclick="alert(1)">First edit</p>'),
+      edit("<p>Final edit</p>"),
+    );
+    assert.equal(note.getNote(), "<p>Original</p>");
+    assert.deepEqual(proposal.operations[1].note, {
+      previousHTML: "<p>First edit</p>",
+      title: "First edit",
+    });
+    const writes = new WriteApprovals({
+      writeAllowed: () => true,
+      direct: () => true,
+    });
+    const result = await writes.request(proposal, new AbortController().signal);
+    assert.deepEqual(
+      result?.outcomes.map(({ status }) => status),
+      ["applied", "applied"],
+    );
+    assert.equal(note.getNote(), "<p>Final edit</p>");
   });
 
   it("creates collections and applies explicit item membership changes", async () => {

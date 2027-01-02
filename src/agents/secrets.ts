@@ -42,7 +42,7 @@ export class Redactor {
 }
 
 const SECRET_OPTION =
-  /^--?[a-z0-9-]*(key|token|secret|password|passwd|auth)[a-z0-9-]*(=|$)/i;
+  /^(--?)?[a-z0-9_.-]*(?:key|token|secret|password|passwd|auth(?:orization)?)(?:[._-][a-z0-9_.-]*)?(=|$)/i;
 
 /**
  * The values of a profile that must never be shown: every environment value,
@@ -59,7 +59,7 @@ export function secretValues(profile: {
     if (!match) continue;
     if (match[2] === "=") {
       values.push(arg.slice(match[0].length));
-    } else if (i + 1 < profile.args.length) {
+    } else if (match[1] && i + 1 < profile.args.length) {
       values.push(profile.args[++i]);
     }
   }

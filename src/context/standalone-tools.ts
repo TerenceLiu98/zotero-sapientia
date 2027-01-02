@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { writeError } from "../writes/approval";
 import { listWikiPages } from "../modules/wiki/store";
 import {
   libraryCollectionsSchema,
@@ -193,8 +194,8 @@ export async function callStandaloneTool(
       if (!parsed.success) return invalid(name, parsed.error);
       try {
         return toolResult(await searchLibrary(parsed.data));
-      } catch {
-        return toolError("The library search could not be completed.");
+      } catch (error) {
+        return toolError(writeError(error));
       }
     }
     case "list_library_collections": {
@@ -202,8 +203,8 @@ export async function callStandaloneTool(
       if (!parsed.success) return invalid(name, parsed.error);
       try {
         return toolResult(listLibraryCollections(parsed.data));
-      } catch {
-        return toolError("The collections could not be listed.");
+      } catch (error) {
+        return toolError(writeError(error));
       }
     }
     case "get_active_paper": {

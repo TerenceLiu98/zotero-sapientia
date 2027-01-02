@@ -63,6 +63,14 @@ function marksOf(reader: Reader) {
   return pages;
 }
 
+function withLiveFrame<T>(operation: () => T): T | undefined {
+  try {
+    return operation();
+  } catch {
+    // Gecko can invalidate individual wrappers before the tab close notification.
+  }
+}
+
 function watchView(view: PdfView, schedule: () => void, owner: Window) {
   const win = view._iframeWindow!;
   let bus: typeof win.PDFViewerApplication.eventBus;
@@ -71,20 +79,29 @@ function watchView(view: PdfView, schedule: () => void, owner: Window) {
   win.document.addEventListener("scroll", schedule, true);
   win.addEventListener("resize", schedule);
   void view.initializedPromise?.then(schedule, () => {});
+
+  function setBus(next?: typeof bus) {
+    const previous = bus;
+    if (previous === next) return;
+    bus = next;
+    for (const event of VIEW_EVENTS) {
+      if (previous) withLiveFrame(() => previous.off(event, schedule));
+      if (next) withLiveFrame(() => next.on(event, schedule));
+    }
+  }
+
   return {
     view,
     sync() {
-      const next = win.PDFViewerApplication?.eventBus;
-      if (bus === next) return;
-      for (const event of VIEW_EVENTS) bus?.off(event, schedule);
-      bus = next;
-      for (const event of VIEW_EVENTS) bus?.on(event, schedule);
+      setBus(withLiveFrame(() => win.PDFViewerApplication?.eventBus));
     },
     dispose() {
-      resize.disconnect();
-      win.document.removeEventListener("scroll", schedule, true);
-      win.removeEventListener("resize", schedule);
-      for (const event of VIEW_EVENTS) bus?.off(event, schedule);
+      withLiveFrame(() => resize.disconnect());
+      withLiveFrame(() =>
+        win.document.removeEventListener("scroll", schedule, true),
+      );
+      withLiveFrame(() => win.removeEventListener("resize", schedule));
+      setBus();
     },
   };
 }
@@ -166,12 +183,15 @@ function attachSidebar(doc: Document, reader: Reader, actions: ReaderActions) {
   }
 
   function schedule() {
-    if (!disposed) frame ??= win.requestAnimationFrame(render);
+    if (!disposed)
+      frame ??= withLiveFrame(() => win.requestAnimationFrame(render));
   }
 
   function syncViews() {
-    const mounted = (enhanced ? readerPdfViews(reader) : []).filter(
-      (view) => view._iframe?.isConnected && view._iframeWindow?.document?.body,
+    const mounted = (enhanced ? readerPdfViews(reader) : []).filter((view) =>
+      withLiveFrame(
+        () => view._iframe?.isConnected && view._iframeWindow?.document?.body,
+      ),
     );
     for (const [iframe, watch] of views) {
       if (mounted.some((view) => view._iframe === iframe)) continue;
@@ -185,6 +205,7 @@ function attachSidebar(doc: Document, reader: Reader, actions: ReaderActions) {
   }
 
   function render() {
+    if (disposed) return;
     frame = undefined;
     if (dirtySidebar) {
       dirtySidebar = false;
@@ -219,7 +240,9 @@ function attachSidebar(doc: Document, reader: Reader, actions: ReaderActions) {
       const rtl = doc.documentElement?.getAttribute("dir") === "rtl";
       const drawn = new Set<string>();
       for (const { view } of views.values()) {
-        const pdf = view._iframeWindow?.PDFViewerApplication?.pdfViewer;
+        const pdf = withLiveFrame(
+          () => view._iframeWindow?.PDFViewerApplication?.pdfViewer,
+        );
         if (!pdf?.pagesCount) continue;
         const bounds = pdfViewBounds(view);
         const { ids } = pdf._getVisiblePages() as { ids: Set<number> };
@@ -285,16 +308,19 @@ function attachSidebar(doc: Document, reader: Reader, actions: ReaderActions) {
     },
     dispose() {
       disposed = true;
-      if (frame !== undefined) win.cancelAnimationFrame(frame);
-      observer.disconnect();
-      resize.disconnect();
-      doc.removeEventListener("scroll", schedule, true);
-      win.removeEventListener("resize", schedule);
-      for (const view of views.values()) view.dispose();
-      preview.destroy();
-      mathStyle.remove();
-      releaseUIStyles();
-      layer.remove();
+      withLiveFrame(() => {
+        if (frame !== undefined) win.cancelAnimationFrame(frame);
+      });
+      withLiveFrame(() => observer.disconnect());
+      withLiveFrame(() => resize.disconnect());
+      withLiveFrame(() => doc.removeEventListener("scroll", schedule, true));
+      withLiveFrame(() => win.removeEventListener("resize", schedule));
+      for (const view of views.values()) withLiveFrame(view.dispose);
+      views.clear();
+      withLiveFrame(preview.destroy);
+      withLiveFrame(() => mathStyle.remove());
+      withLiveFrame(releaseUIStyles);
+      withLiveFrame(() => layer.remove());
     },
   };
 }
@@ -304,6 +330,7 @@ export function mountMarginaliaReader(actions: ReaderActions) {
 
   function mountReader(reader: Reader, doc: Document) {
     const sidebar = attachSidebar(doc, reader, actions);
+    let disposed = false;
 
     function sync() {
       sidebar.setEnhanced(actions.enabled());
@@ -311,9 +338,13 @@ export function mountMarginaliaReader(actions: ReaderActions) {
 
     doc.defaultView!.addEventListener("unload", dispose, { once: true });
     function dispose() {
-      doc.defaultView?.removeEventListener("unload", dispose);
-      sidebar.dispose();
+      if (disposed) return;
+      disposed = true;
       readers.delete(reader);
+      withLiveFrame(() =>
+        doc.defaultView?.removeEventListener("unload", dispose),
+      );
+      withLiveFrame(sidebar.dispose);
     }
     sync();
     return {

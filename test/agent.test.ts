@@ -1,5 +1,7 @@
 import { assert } from "chai";
+import { AgentConnection } from "../src/acp/connection";
 import { launchProcess } from "../src/acp/process";
+import { runHelper } from "../src/acp/subprocess";
 import { ChatController } from "../src/chat/controller";
 import { withTimeout } from "../src/utils/async";
 import {
@@ -30,6 +32,28 @@ describe("connecting to an agent", function () {
     assert.isOk(first, "the agent was started");
     return first;
   }
+
+  it("closes helper stdin and lets a slow helper finish by default", async () => {
+    const output = await runHelper(
+      agent.profile().command,
+      [
+        "-e",
+        "process.stdin.resume().on('end', () => setTimeout(() => process.stdout.write('done'), 550))",
+      ],
+      {},
+    );
+    assert.equal(output, "done");
+  });
+
+  it("discards partial output when a helper exceeds its deadline", async () => {
+    const output = await runHelper(
+      agent.profile().command,
+      ["-e", "process.stdout.write('partial'); setTimeout(() => {}, 300)"],
+      {},
+      150,
+    );
+    assert.equal(output, "");
+  });
 
   it("preserves split UTF-8 on stdin and flushes an incomplete character on close", async () => {
     const child = await launchProcess({
@@ -241,6 +265,24 @@ describe("connecting to an agent", function () {
       String(chat.getState().error?.params.message),
       "the model is overloaded",
     );
+  });
+
+  it("suppresses transport errors when disconnected during exit detection", async () => {
+    const connection = await AgentConnection.open(agent.profile());
+    const events: string[] = [];
+    connection.onEvent(({ type }) => events.push(type));
+    try {
+      const { sessionId } = await connection.newSession(agent.dir);
+      await connection.prompt(sessionId, [
+        { type: "text", text: "close-stdout" },
+      ]);
+      // Wait for the SDK to see EOF while the agent is still running.
+      await connection["connection"].closed;
+    } finally {
+      await connection.close();
+    }
+    assert.include(events, "exit");
+    assert.notInclude(events, "transport-closed");
   });
 
   it("recovers when the ACP stream closes while the agent is still running", async () => {

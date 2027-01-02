@@ -829,13 +829,11 @@ describe("standalone MCP server", function () {
       (await toolCall(port, "read_paper_metadata", { itemID: groupItem.id }))
         .isError,
     );
-    assert.isTrue(
-      (
-        await toolCall(port, "search_library", {
-          collectionKey: groupCollection.key,
-        })
-      ).isError,
-    );
+    const outside = await toolCall(port, "search_library", {
+      collectionKey: groupCollection.key,
+    });
+    assert.isTrue(outside.isError);
+    assert.include(outside.content[0].text, "outside the personal library");
     const collections = value(
       await toolCall(port, "list_library_collections", { name: marker }),
     );
@@ -998,23 +996,24 @@ describe("standalone MCP server", function () {
   it("stops showing running when the platform stops the server, and can restart", async function () {
     const port = await freePort();
     await enableStandalone(port);
+    const hanging = await openHangingConnection(port);
     try {
       const bad = await rawHttpRequest(
         port,
-        postRequest({
-          port,
-          host: "127.0.0.1:70000",
-          origin: null,
-        }),
+        postRequest({ port, host: "127.0.0.1:70000", origin: null }),
+      ).catch(() => null);
+      // Gecko may drop the connection before sending the error response.
+      if (bad) assert.equal(bad.status, 500);
+      await until(
+        () => {
+          const server = plugin().mcp.getState().server;
+          return !server.running && server.error === "stopped";
+        },
+        { timeout: 3000 },
       );
-      assert.equal(bad.status, 500);
-    } catch {
-      // The platform can close the connection while quitting the server.
+    } finally {
+      await hanging.kill(0).catch(() => {});
     }
-    await until(() => {
-      const server = plugin().mcp.getState().server;
-      return !server.running && server.error === "stopped";
-    });
     await disableStandalone();
     Zotero.Prefs.set(MCP_ENABLED_PREF, true, true);
     await until(() => plugin().mcp.getState().server.running);

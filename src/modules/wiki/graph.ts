@@ -32,8 +32,9 @@ export function createWikiGraph(
           "http://www.w3.org/1999/xhtml",
           "canvas",
         ) as HTMLCanvasElement;
-        const gl = probe.getContext("webgl2");
+        const gl = probe.getContext("webgl2") as WebGL2RenderingContext | null;
         if (!gl) throw new Error("WebGL2 unavailable");
+        gl.getExtension("WEBGL_lose_context")?.loseContext();
         if (!win.sapientiaOpenWikiGraph) {
           Services.scriptloader.loadSubScript(
             `chrome://${config.addonRef}/content/scripts/wiki-graph.js`,

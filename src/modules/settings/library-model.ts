@@ -13,6 +13,19 @@ import { logWarn, redactor } from "../../utils/log";
 import { agentIcon } from "../ui/agent-icon";
 import { h, iconButton, lucideIcon } from "../ui/dom";
 
+function sameLaunch(a?: AgentProfile, b?: AgentProfile): boolean {
+  if (!a || !b) return a === b;
+  return (
+    a.id === b.id &&
+    a.command === b.command &&
+    a.cwd === b.cwd &&
+    a.args.length === b.args.length &&
+    a.args.every((arg, i) => arg === b.args[i]) &&
+    Object.keys(a.env).length === Object.keys(b.env).length &&
+    Object.entries(a.env).every(([key, value]) => b.env[key] === value)
+  );
+}
+
 export function createLibraryModelSettings(
   doc: Document,
   closeAgentEditor?: () => void,
@@ -310,7 +323,8 @@ export function createLibraryModelSettings(
       if (editor.hidden) return;
       const profile = profiles.find(({ id }) => id === selectedId);
       renderAgentOptions();
-      if (source !== profile) void loadModels(profile);
+      if (sameLaunch(source, profile)) source = profile;
+      else void loadModels(profile);
     },
     close: () => close(false),
     dispose: () => close(false),

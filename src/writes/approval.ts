@@ -56,24 +56,34 @@ export class WriteApprovals {
   constructor(private readonly permissions: WritePermissions = {}) {}
 
   private canWrite() {
-    return (this.permissions.writeAllowed ?? writeAllowed)();
+    try {
+      return (this.permissions.writeAllowed ?? writeAllowed)();
+    } catch (error) {
+      logError("Write permission check failed", error);
+      return false;
+    }
   }
 
   subscribe(listener: (review: Review | null) => void) {
     this.listeners.add(listener);
-    listener(this.review);
+    this.notify(listener, this.review);
     return () => this.listeners.delete(listener);
+  }
+
+  private notify(
+    listener: (review: Review | null) => void,
+    review: Review | null,
+  ) {
+    try {
+      listener(review);
+    } catch (error) {
+      logError("Write review listener failed", error);
+    }
   }
 
   private publish(review: Review | null) {
     this.review = review;
-    for (const listener of [...this.listeners]) {
-      try {
-        listener(review);
-      } catch (error) {
-        logError("Write review listener failed", error);
-      }
-    }
+    for (const listener of [...this.listeners]) this.notify(listener, review);
   }
 
   request: WriteHandoff = (proposal, signal) => {
@@ -82,6 +92,9 @@ export class WriteApprovals {
     if (this.active) return Promise.resolve({ status: "busy", outcomes: [] });
 
     return new Promise<WriteResult>((resolve) => {
+      const direct = this.permissions.direct?.();
+      if (signal.aborted) return resolve({ status: "cancelled", outcomes: [] });
+      if (this.active) return resolve({ status: "busy", outcomes: [] });
       const id = ++this.nextID;
       const cancel = () => this.cancel(id);
       this.active = {
@@ -94,7 +107,7 @@ export class WriteApprovals {
       };
       signal.addEventListener("abort", cancel, { once: true });
       if (
-        (this.permissions.direct?.() &&
+        (direct &&
           !proposal.operations.some(
             ({ operation }) => operation === "update_wiki",
           )) ||
@@ -111,7 +124,7 @@ export class WriteApprovals {
     const active = this.active;
     if (active?.view.id !== id || active.view.phase !== "pending") return;
     try {
-      if (!this.canWrite()) return;
+      if (!this.canWrite() || this.active !== active) return;
       const { signal } = active.cancellation;
       active.view = { ...active.view, phase: "running" };
       this.publish(active.view);
@@ -173,6 +186,7 @@ export class WriteApprovals {
   }
 
   private finish(active: ActiveReview) {
+    if (this.active !== active) return;
     const { proposal, outcomes } = active.view;
     const remaining = proposal.operations.slice(outcomes.length);
     const status = remaining.length ? "cancelled" : "completed";

@@ -12,8 +12,10 @@ import {
   type TagItem,
 } from "../context/paper";
 import {
+  copyMetadata,
   metadataSchema,
   prepareMetadata,
+  setMetadata,
   type MetadataChange,
 } from "./metadata";
 
@@ -334,6 +336,8 @@ export async function prepareWrite(
   if (!scope?.library && !current && !tagItems?.length)
     throw new Error("The write proposal requires paper context.");
   const operations: ApprovedChange[] = [];
+  const previewMetadata = new Map<number, Zotero.Item>();
+  const previewNotes = new Map<number, Zotero.Item>();
   const previewTags = new Map<number, Set<string>>();
   const previewMembership = new Map<string, boolean>();
   const previewCollections = new Set<string>();
@@ -445,18 +449,23 @@ export async function prepareWrite(
           change: operation.change,
         });
         break;
-      case "update_metadata":
+      case "update_metadata": {
+        const draft = previewMetadata.get(item.id) ?? copyMetadata(item);
+        const change = prepareMetadata(draft, operation.change);
+        setMetadata(draft, change);
+        previewMetadata.set(item.id, draft);
         operations.push({
           target,
           operation: operation.operation,
           change: {
-            ...prepareMetadata(item, operation.change),
+            ...change,
             ...("evidence" in operation.change && {
               evidence: operation.change.evidence,
             }),
           },
         });
         break;
+      }
       case "create_note":
         operations.push({
           target,
@@ -467,11 +476,18 @@ export async function prepareWrite(
       case "edit_note": {
         const { noteKey, html } = operation.change;
         const note = await resolveNote(item, noteKey);
+        const previous = previewNotes.get(note.id) ?? note;
+        const draft = new Zotero.Item("note");
+        draft.setNote(sanitizeNote(html));
+        previewNotes.set(note.id, draft);
         operations.push({
           target,
           operation: operation.operation,
-          change: { noteKey, html: sanitizeNote(html) },
-          note: { title: note.getNoteTitle(), previousHTML: note.getNote() },
+          change: { noteKey, html: draft.getNote() },
+          note: {
+            title: previous.getNoteTitle(),
+            previousHTML: previous.getNote(),
+          },
         });
         break;
       }

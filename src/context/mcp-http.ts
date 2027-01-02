@@ -28,6 +28,7 @@ export interface McpHttpOptions {
   standalone: boolean;
   /** Bearer token for ACP servers; null for standalone servers. */
   token: string | null;
+  onStopped?(server: McpHttpServer): void;
   answer(
     message: McpRpcMessage,
     isClosed: () => boolean,
@@ -37,7 +38,6 @@ export interface McpHttpOptions {
 export interface McpHttpServer {
   port: number;
   url: string;
-  isStopped(): boolean;
   close(): Promise<void>;
 }
 
@@ -71,15 +71,24 @@ export function startMcpHttpServer(options: McpHttpOptions): McpHttpServer {
   const authorization =
     options.token === null ? null : `Bearer ${options.token}`;
   let closed = false;
-  let stopped = false;
   let closePromise: Promise<void> | undefined;
-  try {
-    http.start(options.port);
-  } catch (error) {
-    // A failed server is not listening and must not be stopped.
-    stopped = true;
-    throw error;
+  if (options.onStopped) {
+    // Gecko registers the HttpServer itself as the socket listener in start().
+    // Fatal requests also close the listener, even with requests still pending.
+    const listener = http as nsIHttpServer & nsIServerSocketListener;
+    const onStopListening = listener.onStopListening.bind(listener);
+    listener.onStopListening = (socket, status) => {
+      try {
+        onStopListening(socket, status);
+      } finally {
+        if (!closed) {
+          closed = true;
+          options.onStopped?.(server);
+        }
+      }
+    };
   }
+  http.start(options.port);
   const port = http.identity.primaryPort;
   const origin = `http://127.0.0.1:${port}`;
   const allowedHosts = [`127.0.0.1:${port}`, `localhost:${port}`];
@@ -233,36 +242,24 @@ export function startMcpHttpServer(options: McpHttpOptions): McpHttpServer {
     http.registerPathHandler("/mcp", wrap(handleAcp));
   }
 
-  return {
+  const server: McpHttpServer = {
     port,
     url: `${origin}/mcp`,
-    isStopped() {
-      if (closed || stopped) return true;
-      const internal = http as unknown as { isStopped?: () => boolean };
-      try {
-        return internal.isStopped?.() ?? false;
-      } catch {
-        return true;
-      }
-    },
     close() {
-      if (closePromise) return closePromise;
+      if (closed) return closePromise ?? Promise.resolve();
       closed = true;
       closePromise = new Promise<void>((resolve) => {
         try {
-          http.stop(() => {
-            stopped = true;
-            resolve();
-          });
+          http.stop(resolve);
         } catch {
           // The server may have been stopped or failed before start().
-          stopped = true;
           resolve();
         }
       });
       return closePromise;
     },
   };
+  return server;
 }
 
 /**

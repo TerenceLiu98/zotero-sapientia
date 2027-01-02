@@ -51,8 +51,18 @@ export function selectionShortcutKey(event: KeyboardEvent): string {
 }
 
 export function resolveSelectionPrompt(locale: string): string {
-  const language = new Intl.DisplayNames([locale], { type: "language" }).of(
-    locale,
+  const tag = locale.replaceAll("_", "-");
+  let language: string | undefined;
+  try {
+    language = new Intl.DisplayNames([tag], {
+      type: "language",
+      fallback: "none",
+    }).of(tag);
+  } catch {
+    // System locales such as C and en_US.UTF-8 are not language tags.
+  }
+  return getSelectionPrompt().replaceAll(
+    "{language}",
+    () => language ?? locale,
   );
-  return getSelectionPrompt().replaceAll("{language}", language ?? locale);
 }

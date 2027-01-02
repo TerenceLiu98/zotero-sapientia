@@ -492,7 +492,8 @@ function resolveSourceUrl(href: string, pdfUrl?: string): string | undefined {
   if (WEB_LINK.test(href)) return href;
   if (PDF_LINK.test(href)) {
     const page = new URL(href).searchParams.get("page");
-    return page && Number.isSafeInteger(Number(page)) ? href : undefined;
+    if (page === null) return href;
+    return Number.isSafeInteger(Number(page)) ? href : undefined;
   }
   const page = PDF_PAGE_LINK.exec(href)?.[1];
   if (!page || !Number.isSafeInteger(Number(page))) return;

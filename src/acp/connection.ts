@@ -99,10 +99,10 @@ export class AgentConnection {
       this.emit({ type: "exit" });
     });
     void this.connection.closed.then(async () => {
-      if (!this.closing) {
-        const error = await this.transportError(new Error("ACP stream closed"));
-        this.emit({ type: "transport-closed", error });
-      }
+      if (this.closing) return;
+      const error = await this.transportError(new Error("ACP stream closed"));
+      if (this.closing) return;
+      this.emit({ type: "transport-closed", error });
     });
   }
 
@@ -211,8 +211,8 @@ export class AgentConnection {
   /** Closes the connection and ends the agent process. Safe to call more than once. */
   close(): Promise<void> {
     if (!this.closing) {
-      this.connection.close();
       this.closing = this.process.terminate();
+      this.connection.close();
     }
     return this.closing;
   }

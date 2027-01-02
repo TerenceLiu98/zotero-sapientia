@@ -2,6 +2,7 @@ import { assert } from "chai";
 import {
   getDefaultProfileId,
   getLibraryDefaultModel,
+  loadProfiles,
   saveProfiles,
   setDefaultProfileId,
   setLibraryDefaultModel,
@@ -48,6 +49,11 @@ describe("the Library Agent default model", function () {
       agent.value = library.id;
       agent.dispatchEvent(new win.Event("change"));
       await until(() => !models.disabled);
+      const updated = { ...library, env: { ...library.env, EXTRA: "1" } };
+      saveProfiles([paper, updated]);
+      settings.render(loadProfiles());
+      assert.isTrue(models.disabled);
+      await until(() => !models.disabled);
       assert.deepEqual(
         Array.from(
           models.options,
@@ -57,6 +63,9 @@ describe("the Library Agent default model", function () {
       );
       models.value = "careful";
       models.dispatchEvent(new win.Event("change"));
+      settings.render(loadProfiles());
+      assert.isFalse(models.disabled);
+      assert.equal(models.value, "careful");
       assert.isNull(getLibraryDefaultModel());
       save.click();
       assert.isTrue(editor.hidden);

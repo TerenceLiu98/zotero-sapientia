@@ -38,7 +38,7 @@ export function setLibraryDefaultModel(
   );
 }
 
-/** Reads the saved agents. A list that cannot be read is treated as empty. */
+/** Keep valid agents even if another saved profile is malformed. */
 export function loadProfiles(): AgentProfile[] {
   const raw = Zotero.Prefs.get(`${PREFS}.profiles`, true);
   if (typeof raw !== "string" || !raw) {
@@ -49,7 +49,15 @@ export function loadProfiles(): AgentProfile[] {
     if (!Array.isArray(list)) {
       throw new Error("profiles preference is not an array");
     }
-    return list.map(parseProfile);
+    const profiles: AgentProfile[] = [];
+    for (const [index, entry] of list.entries()) {
+      try {
+        profiles.push(parseProfile(entry));
+      } catch (error) {
+        logError(`Saved agent at index ${index} could not be read`, error);
+      }
+    }
+    return profiles;
   } catch (error) {
     logError("Saved agents could not be read", error);
     return [];

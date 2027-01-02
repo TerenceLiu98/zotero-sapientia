@@ -131,18 +131,25 @@ export function createLibraryWindow(externalMcpRunning?: () => boolean) {
       lucideIcon(doc, BookOpen, 15),
       h(doc, "span", {}, wikiLabel),
     );
+    function showWiki() {
+      void wiki.show().catch((error) => logError("Could not show Wiki", error));
+    }
     const wikiObserver = Zotero.Notifier.registerObserver(
       {
-        async notify(event, type, ids) {
+        notify(event, type, ids) {
           if (!wikiOpen || type !== "item") return;
-          if (
-            event === "delete" ||
-            ids.some((id) => {
-              const item = Zotero.Items.get(Number(id));
-              return item && item.isNote();
-            })
-          )
-            await wiki.show();
+          try {
+            if (
+              event === "delete" ||
+              ids.some((id) => {
+                const item = Zotero.Items.get(Number(id));
+                return item && item.isNote();
+              })
+            )
+              showWiki();
+          } catch (error) {
+            logError("Could not process Wiki item notification", error);
+          }
         },
       },
       ["item"],
@@ -215,7 +222,7 @@ export function createLibraryWindow(externalMcpRunning?: () => boolean) {
       wikiSurface.hidden = !open;
       wikiToggle.setAttribute("aria-pressed", String(open));
       updateChatSelection();
-      if (open) void wiki.show();
+      if (open) showWiki();
       else wiki.hide();
       renderWorkspace();
     }

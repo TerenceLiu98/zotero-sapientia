@@ -583,8 +583,8 @@ describe("paper context in the Zotero reader", function () {
       assert.include(pdf.text, "alpha page two");
       assert.notInclude(pdf.text, "beta page");
       const links = pane.querySelectorAll<HTMLAnchorElement>(".sap-citation");
-      assert.lengthOf(links, 2);
-      const [link, secondLink] = links;
+      assert.lengthOf(links, 3);
+      const [link, secondLink, wholePdf] = links;
       assert.include(
         pane.querySelector(".sap-answer-text")!.textContent!,
         "Unspecified PDF Unspecified page",
@@ -618,6 +618,16 @@ describe("paper context in the Zotero reader", function () {
           reader()?.itemID === a.id &&
           reader()?._internalReader?._state?.primaryViewStats?.pageIndex === 1,
       );
+      wholePdf.click();
+      assert.equal(
+        preview.querySelector(".sap-source-open")?.getAttribute("href"),
+        `zotero://open-pdf/library/items/${alternate.key}`,
+      );
+      assert.equal(
+        preview.querySelector(".sap-source-preview-origin")?.textContent,
+        "Zotero PDF",
+      );
+      assert.isNull(preview.querySelector("blockquote"));
       secondLink.click();
       assert.equal(
         preview.querySelector(".sap-source-open")?.getAttribute("href"),

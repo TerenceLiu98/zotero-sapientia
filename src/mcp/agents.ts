@@ -152,76 +152,54 @@ function openCodeConfigPaths(env: Record<string, string>): string[] {
 async function removeOpenCodeEntry(
   env: Record<string, string>,
 ): Promise<McpAgentActionResult> {
-  let paths: string[];
-  try {
-    paths = openCodeConfigPaths(env);
-  } catch (error) {
-    return {
-      ok: false,
-      error: "failed",
-      detail: error instanceof Error ? error.message : String(error),
-    };
-  }
-  const files: { path: string; text: string }[] = [];
-  for (const path of paths) {
+  let result: McpAgentActionResult = { ok: true };
+  for (const path of openCodeConfigPaths(env)) {
+    let text: string;
     try {
-      files.push({ path, text: await IOUtils.readUTF8(path) });
-    } catch {
-      // A missing configuration file has nothing to remove.
-    }
-  }
-  if (!files.length) return { ok: true };
-  const parsed: { path: string; text: string; data: unknown }[] = [];
-  for (const file of files) {
-    try {
-      parsed.push({ ...file, data: JSON.parse(file.text) });
-    } catch {
-      return {
-        ok: false,
-        error: "manual",
-        detail: `${file.path} is not strict JSON.`,
-      };
-    }
-  }
-  for (const file of parsed) {
-    const data = file.data;
-    if (
-      typeof data !== "object" ||
-      data === null ||
-      Array.isArray(data) ||
-      typeof (data as Record<string, unknown>).mcp !== "object" ||
-      (data as Record<string, unknown>).mcp === null
-    )
+      text = await IOUtils.readUTF8(path);
+    } catch (error) {
+      if ((error as { name?: string })?.name !== "NotFoundError")
+        result = failure(error);
       continue;
-    const mcp = (data as Record<string, unknown>).mcp as Record<
-      string,
-      unknown
-    >;
-    const servers = mcp.servers;
+    }
+
+    let data: { mcp?: { servers?: Record<string, unknown> } } | null;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      // Even an escaped server name can be present in non-strict JSON.
+      if (result.ok)
+        result = {
+          ok: false,
+          error: "manual",
+          detail: `${path} is not strict JSON.`,
+        };
+      continue;
+    }
+    const servers = data?.mcp?.servers;
     if (
       typeof servers !== "object" ||
       servers === null ||
-      Array.isArray(servers) ||
       !Object.hasOwn(servers, MCP_SERVER_NAME)
     )
       continue;
-    delete (servers as Record<string, unknown>)[MCP_SERVER_NAME];
-    const trailing = file.text.endsWith("\n") ? "\n" : "";
-    const content = JSON.stringify(data, null, 2) + trailing;
-    const targetFile = Zotero.File.pathToFile(file.path);
-    if (targetFile.isSymlink()) {
-      const linkTarget = targetFile.target;
-      const resolved = PathUtils.isAbsolute(linkTarget)
-        ? linkTarget
-        : PathUtils.join(PathUtils.parent(file.path)!, linkTarget);
-      await IOUtils.writeUTF8(resolved, content);
-    } else {
-      await IOUtils.writeUTF8(file.path, content, {
-        tmpPath: `${file.path}.tmp`,
-      });
+    delete servers[MCP_SERVER_NAME];
+
+    try {
+      const content =
+        JSON.stringify(data, null, 2) + (text.endsWith("\n") ? "\n" : "");
+      const file = Zotero.File.pathToFile(path);
+      if (file.isSymlink()) {
+        file.normalize();
+        await IOUtils.writeUTF8(file.path, content);
+      } else {
+        await IOUtils.writeUTF8(path, content, { tmpPath: `${path}.tmp` });
+      }
+    } catch (error) {
+      result = failure(error);
     }
   }
-  return { ok: true };
+  return result;
 }
 
 function failure(error: unknown): McpAgentActionResult {

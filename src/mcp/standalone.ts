@@ -121,7 +121,6 @@ export function createStandaloneMcpService(): StandaloneMcpService {
   let serverError: McpServerState["error"] = null;
   let serverGeneration = 0;
   let invalidatedGeneration: number | null = null;
-  let monitorTimer: ReturnType<typeof setTimeout> | undefined;
   let enabled = false;
   let port = DEFAULT_MCP_PORT;
   let started = false;
@@ -171,36 +170,11 @@ export function createStandaloneMcpService(): StandaloneMcpService {
     return queue;
   }
 
-  function stopMonitor() {
-    if (monitorTimer !== undefined) {
-      clearTimeout(monitorTimer);
-      monitorTimer = undefined;
-    }
-  }
-
-  function monitorServer(instance: McpHttpServer) {
-    stopMonitor();
-    const check = async () => {
-      monitorTimer = undefined;
-      if (disposed || server !== instance) return;
-      if (!instance.isStopped()) {
-        monitorTimer = setTimeout(() => void check(), 250);
-        return;
-      }
-      await enqueue(async () => {
-        if (disposed || server !== instance) return;
-        stopListening("stopped");
-      });
-    };
-    monitorTimer = setTimeout(() => void check(), 250);
-  }
-
   function startListening(instance: McpHttpServer) {
     server = instance;
     serverError = null;
     serverGeneration += 1;
     emit();
-    monitorServer(instance);
   }
 
   function closeServer(current: McpHttpServer) {
@@ -219,7 +193,6 @@ export function createStandaloneMcpService(): StandaloneMcpService {
   }
 
   function stopListening(error: McpServerState["error"] = null) {
-    stopMonitor();
     const current = server;
     server = null;
     serverError = error;
@@ -271,6 +244,9 @@ export function createStandaloneMcpService(): StandaloneMcpService {
         port: boundPort,
         standalone: true,
         token: null,
+        onStopped(instance) {
+          if (server === instance && !disposed) stopListening("stopped");
+        },
         answer: async (message) => answer(message),
       });
     } catch {

@@ -32,6 +32,17 @@ describe("the PDF selection shortcut", function () {
     setLibraryDefaultModel(null);
   });
 
+  it("normalizes language tags and falls back to the original system locale", () => {
+    setSelectionPrompt("Translate to {language}");
+    assert.equal(
+      resolveSelectionPrompt("zh_CN"),
+      resolveSelectionPrompt("zh-CN"),
+    );
+    for (const locale of ["C", "POSIX", "", "en_US.UTF-8"]) {
+      assert.equal(resolveSelectionPrompt(locale), `Translate to ${locale}`);
+    }
+  });
+
   it("records and clears an unassigned shortcut and accepts a replacement prompt", () => {
     const window = mainWindow();
     const settings = window.document.createDocumentFragment();
